@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Memories play as a short story: an opening title, chapters as the days
+  and places change, each photo held as long as it deserves (favourites
+  longer) and drifting slowly toward the faces in it, then a quiet ending
+  with Play again. Space pauses, arrows step, Esc closes.
+- Smriti learns what you treasure, without asking: from the photos you
+  favourite, share and come back to, and the ones you throw away. Memories
+  then pick photos, covers and their order closer to your taste, and so do
+  suggested collages. It needs visual search, learns nothing until you
+  have favourited a handful of photos, and never leaves your computer.
 - Hide a memory from its card or page, with Undo. It stays hidden on later
   days and next year too, and kinds of memory you keep hiding show up less.
 - Hide a person from Memories from their page.

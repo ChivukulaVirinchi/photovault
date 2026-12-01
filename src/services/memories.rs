@@ -232,11 +232,11 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
     }
 
     let scores = curate_photos(conn, &mut all).map_err(|e| format!("Curation failed: {e}"))?;
-    populate_hero_and_faces(conn, &mut all, &scores)
+    let taste = populate_hero_and_faces(conn, &mut all, &scores)
         .map_err(|e| format!("Hero selection failed: {}", e))?;
     let hidden = load_hidden(conn).map_err(|e| format!("Hidden load failed: {e}"))?;
     all.retain(|m| !hidden.contains(&m.hide_key));
-    rank(&mut all, current_year, &hidden);
+    rank(&mut all, current_year, &hidden, &taste);
 
     if all.len() > MAX_CARDS {
         all.truncate(MAX_CARDS);
@@ -305,7 +305,8 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) || ':' || total(cluster_id) FROM faces)
              || '|' || (SELECT ifnull(group_concat(id || '=' || name), '') FROM face_clusters
                         WHERE name IS NOT NULL)
-             || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)"#,
+             || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)
+             || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')"#,
         [],
         |row| row.get(0),
     )?;
@@ -879,12 +880,14 @@ fn curate_photos(conn: &Connection, memories: &mut Vec<Memory>) -> SqliteResult<
 /// Pick each memory's cover and fill in what ranking and hiding need, via
 /// one batched query over all its photos. The cover is the best photo by
 /// `scores` (favourites and faces first), nudged toward wide shots, which
-/// fill a card, and ones whose thumbnail is ready.
+/// fill a card, and ones whose thumbnail is ready. Returns how close each
+/// memory is to the user's taste: the mean of its five closest photos.
 fn populate_hero_and_faces(
     conn: &Connection,
     memories: &mut [Memory],
     scores: &HashMap<i64, f32>,
-) -> SqliteResult<()> {
+) -> SqliteResult<HashMap<MemoryId, f32>> {
+    let mut taste_by_memory = HashMap::new();
     // Collect all unique photo ids.
     let mut all_ids: HashSet<i64> = HashSet::new();
     for m in memories.iter() {
@@ -896,7 +899,7 @@ fn populate_hero_and_faces(
             mem.hero_thumbnail_path = None;
             mem.has_faces = false;
         }
-        return Ok(());
+        return Ok(taste_by_memory);
     }
 
     let ids_list: Vec<String> = all_ids.iter().map(|i| i.to_string()).collect();
@@ -913,7 +916,8 @@ fn populate_hero_and_faces(
                EXISTS (SELECT 1 FROM faces f JOIN face_clusters fc ON fc.id = f.cluster_id
                        WHERE f.photo_id = p.id AND f.user_confirmed >= 0
                          AND fc.name IS NOT NULL AND TRIM(fc.name) != ''),
-               substr(p.date_taken, 1, 10)
+               substr(p.date_taken, 1, 10),
+               (SELECT score FROM photo_taste WHERE photo_id = p.id)
         FROM photos p
         WHERE p.id IN ({}) AND p.is_trashed = FALSE
         "#,
@@ -930,6 +934,7 @@ fn populate_hero_and_faces(
         favorite: bool,
         named_person: bool,
         day: Option<String>,
+        taste: Option<f32>,
     }
 
     let mut stmt = conn.prepare(&sql)?;
@@ -946,6 +951,7 @@ fn populate_hero_and_faces(
                 favorite: row.get(6)?,
                 named_person: row.get(7)?,
                 day: row.get(8)?,
+                taste: row.get::<_, Option<f64>>(9)?.map(|t| t as f32),
             },
         ))
     })?;
@@ -963,6 +969,7 @@ fn populate_hero_and_faces(
         };
         let mut best_score = f32::MIN;
         let mut days: HashMap<&str, usize> = HashMap::new();
+        let mut tastes: Vec<f32> = Vec::new();
         mem.has_faces = false;
         mem.favorites = 0;
         mem.named_person = false;
@@ -975,6 +982,7 @@ fn populate_hero_and_faces(
             if let Some(day) = &m.day {
                 *days.entry(day.as_str()).or_default() += 1;
             }
+            tastes.extend(m.taste);
 
             // Videos have no score: a cover only when there's nothing else.
             let mut score = scores.get(pid).copied().unwrap_or(-10.0);
@@ -1004,11 +1012,16 @@ fn populate_hero_and_faces(
             .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
             .map(|(day, _)| day.to_string());
         mem.hide_key = hide_key(mem, main_day.as_deref());
+        if !tastes.is_empty() {
+            tastes.sort_by(|a, b| b.total_cmp(a));
+            let top = &tastes[..tastes.len().min(5)];
+            taste_by_memory.insert(mem.id.clone(), top.iter().sum::<f32>() / top.len() as f32);
+        }
         mem.hero_photo_id = best_id;
         mem.hero_thumbnail_path = meta.get(&best_id).and_then(|m| m.thumbnail_path.clone());
     }
 
-    Ok(())
+    Ok(taste_by_memory)
 }
 
 // ---------- Hiding ----------
@@ -1066,9 +1079,15 @@ pub fn unhide(conn: &Connection, hide_key: &str) -> SqliteResult<()> {
 
 /// Order memories by how much they're likely to mean: favourites and named
 /// people count most, then a little for age and size (capped, so the
-/// biggest dump of photos doesn't win by bulk). Kinds the user keeps hiding
-/// sink, and kinds alternate so the page isn't five anniversaries in a row.
-fn rank(memories: &mut Vec<Memory>, current_year: i32, hidden: &HashSet<String>) {
+/// biggest dump of photos doesn't win by bulk). Memories close to what the
+/// user treasures (`taste`) rise. Kinds the user keeps hiding sink, and kinds
+/// alternate so the page isn't five anniversaries in a row.
+fn rank(
+    memories: &mut Vec<Memory>,
+    current_year: i32,
+    hidden: &HashSet<String>,
+    taste: &HashMap<MemoryId, f32>,
+) {
     let hidden_of = |prefix: &str| hidden.iter().filter(|k| k.starts_with(prefix)).count();
     for m in memories.iter_mut() {
         let years_ago = (current_year - m.year).clamp(0, 10) as f32;
@@ -1092,7 +1111,14 @@ fn rank(memories: &mut Vec<Memory>, current_year: i32, hidden: &HashSet<String>)
         } else {
             1.0
         };
-        m.score = count_factor * age_factor * favorite_factor * people_factor * kind_factor * less;
+        let taste_factor = 1.0 + 0.35 * taste.get(&m.id).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
+        m.score = count_factor
+            * age_factor
+            * favorite_factor
+            * people_factor
+            * kind_factor
+            * less
+            * taste_factor;
     }
     memories.sort_by(|a, b| {
         b.score
@@ -1411,7 +1437,7 @@ mod tests {
             memory(MemoryKind::OnThisDay, 2017, 40),
             memory(MemoryKind::SeasonalRecap, 2020, 10),
         ];
-        rank(&mut memories, 2026, &HashSet::new());
+        rank(&mut memories, 2026, &HashSet::new(), &HashMap::new());
         let kinds: Vec<_> = memories.iter().map(|m| m.kind).collect();
         assert_eq!(kinds[1], MemoryKind::SeasonalRecap);
 
@@ -1419,7 +1445,7 @@ mod tests {
             .into_iter()
             .map(String::from)
             .collect();
-        rank(&mut memories, 2026, &hidden);
+        rank(&mut memories, 2026, &hidden, &HashMap::new());
         assert_eq!(memories[0].kind, MemoryKind::SeasonalRecap);
     }
 

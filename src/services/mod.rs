@@ -25,6 +25,7 @@ pub mod photo_stacks;
 pub mod raw_containers;
 #[cfg(feature = "raw")]
 pub mod raw_preview;
+pub mod reel;
 pub mod reindexer;
 pub mod same_person;
 pub mod scanner;
@@ -33,6 +34,7 @@ pub mod self_replace;
 pub mod semantic;
 pub mod story;
 pub mod takeout_import;
+pub mod taste;
 pub mod thumbnail;
 pub mod trash;
 pub mod update_checker;

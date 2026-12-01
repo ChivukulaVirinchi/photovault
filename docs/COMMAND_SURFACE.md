@@ -670,6 +670,16 @@ key. The old local parser fallback is disabled for Assistant execution.
 | `search.remember` | `{ q: String }` | `()` |
 | `search.recent` | `{}` | `{ pinned: Vec<String>, recent: Vec<String> }` |
 | `search.pin` | `{ q: String, pinned: bool }` | `()` |
+| `photos.viewed` | `{ photo_id: i64 }` | `()` |
+| `memories.story` | `{ memory_id: String }` | `{ title, subtitle, chapters: [{ label: Option<String>, shots: [{ photo_id, hold_ms, focus: [f32; 2] }] }] }` |
+
+`photos.viewed` is sent by the viewer once a photo has been on screen for
+2.5 s. Views, shares (`system.share_photo`), favourites and trashed photos
+feed `services::taste`, which learns a taste direction in visual-search
+space (schema v34: `photo_engagement`, `photo_taste`) when Memories opens
+and the signals changed; memory curation, covers, ranking and collage
+picks read `photo_taste`. `memories.story` builds the memory's story with
+`services::reel` (at most 40 photos, videos left out).
 | `library.cache_location` | `{}` | `{ on_this_computer: bool, folder: Option<String>, default_folder: Option<String>, library_on_removable_drive: bool }` |
 | `library.cache_location_set` | `{ on_this_computer: bool, folder: Option<String> }` | `{ job_id: String }` |
 

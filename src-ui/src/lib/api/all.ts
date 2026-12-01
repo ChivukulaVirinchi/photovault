@@ -405,7 +405,18 @@ export const memories = {
   /** Hide a memory for good; returns the key `unhide` takes. */
   hide: (memoryId: string) => call<string>("memories_hide", { memory_id: memoryId }),
   unhide: (hideKey: string) => call<void>("memories_unhide", { hide_key: hideKey }),
+  /** The memory told as a short story: title, chapters, pacing, focus. */
+  story: (memoryId: string) => call<MemoryStory>("memories_story", { memory_id: memoryId }),
 };
+
+export interface MemoryStory {
+  title: string;
+  subtitle: string;
+  chapters: {
+    label: string | null;
+    shots: { photo_id: number; hold_ms: number; focus: [number, number] }[];
+  }[];
+}
 
 // ---------- duplicates ----------
 export interface DupGroupSummary {

@@ -50,11 +50,23 @@ preferred, photos with faces ranked higher, recency breaks ties.
 
 - **Open a memory card** to see all the photos behind it as a
   filmstrip.
-- **Slideshow** — autoplay through the photos with arrow-key
-  navigation. Pause with <kbd>Space</kbd>.
+- **Play** a memory as a short story: a title, chapters as the days and
+  places change, and each photo held for as long as it deserves, drifting
+  toward the faces in it. <kbd>Space</kbd> pauses, arrows step,
+  <kbd>Esc</kbd> closes.
 - **Dismiss a memory** if you don't want to see it again — useful for
   trips or events you'd rather forget. Dismissed memories don't
   resurface in future months.
+
+## Your taste
+
+Smriti notices which photos you favourite, share and come back to, and
+which you throw away, and learns what you treasure from how they look
+(using visual search). Memories then lean toward photos like those: which
+photos a memory shows, which is its cover, and which memories come first.
+It never asks you to rate anything, needs a handful of favourites before
+it changes anything, and all of it stays in your library on your
+computer.
 
 ## Privacy
 

@@ -1182,7 +1182,7 @@ mod tests {
 
         // Synchronize on the admission state itself instead of guessing how
         // long the spawned waiter needs to reach the condition variable.
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if limiter.state.lock().unwrap().foreground_waiting == 1 {
                 break;

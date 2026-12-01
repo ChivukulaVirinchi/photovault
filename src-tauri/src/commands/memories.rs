@@ -1,7 +1,7 @@
 //! Memories — N-years-ago rediscovery (read-only).
 
 use chrono::Local;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::dto::{MemoryCardDto, MemoryDetailDto, PhotoSummaryDto};
@@ -89,6 +89,7 @@ pub async fn memories_today(state: State<'_, AppState>) -> CommandResult<Vec<Mem
         (dtos, inputs, lib.drive_root.clone(), lib.thumbnails.clone())
     };
 
+    learn_taste_in_background(drive_root.clone());
     let upgrades = upgrade_covers_to_medium(thumbs, drive_root, hero_inputs).await;
     let mut cards = cards;
     for (idx, path) in upgrades {
@@ -267,4 +268,92 @@ mod tests {
             Err(CommandError::Validation { .. })
         ));
     }
+}
+
+/// Learn taste again when what it learns from changed (see
+/// `smriti::services::taste`), on its own connection and one thread, so
+/// Memories never waits for it: the next visit uses what it learned.
+fn learn_taste_in_background(drive_root: std::path::PathBuf) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = smriti::db::open_secondary(&smriti::db::db_path_for(&drive_root))
+            .map_err(|e| e.to_string())
+            .and_then(|conn| {
+                if smriti::services::taste::is_stale(&conn).map_err(|e| e.to_string())? {
+                    smriti::services::taste::learn(&conn, &drive_root).map(Some)
+                } else {
+                    Ok(None)
+                }
+            });
+        match result {
+            Ok(Some(scored)) => tracing::info!("Taste learned; {scored} photos scored"),
+            Ok(None) => {}
+            Err(e) => tracing::debug!("Taste not learned: {e}"),
+        }
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
+/// One photo in a memory's story.
+#[derive(Debug, Serialize)]
+pub struct StoryShotDto {
+    pub photo_id: i64,
+    pub hold_ms: u32,
+    /// Where to drift toward, as fractions of the photo.
+    pub focus: [f32; 2],
+}
+
+#[derive(Debug, Serialize)]
+pub struct StoryChapterDto {
+    pub label: Option<String>,
+    pub shots: Vec<StoryShotDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StoryDto {
+    pub title: String,
+    pub subtitle: String,
+    pub chapters: Vec<StoryChapterDto>,
+}
+
+/// A memory told as a short story: title, chapters, pacing, focus.
+#[tauri::command]
+pub async fn memories_story(
+    state: State<'_, AppState>,
+    args: MemoriesDetailArgs,
+) -> CommandResult<StoryDto> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let today = Local::now().date_naive();
+    let card = smriti::services::memories::generate_for_today_cached(&db.conn, today)
+        .map_err(|s| CommandError::internal(format!("memories: {s}")))?
+        .into_iter()
+        .find(|c| c.id == args.memory_id)
+        .ok_or_else(|| CommandError::not_found("memory", args.memory_id.clone()))?;
+    let reel = smriti::services::reel::build(&db.conn, &card.photo_ids, &card.title)?;
+    Ok(StoryDto {
+        title: reel.title,
+        subtitle: reel.subtitle,
+        chapters: reel
+            .chapters
+            .into_iter()
+            .map(|c| StoryChapterDto {
+                label: c.label,
+                shots: c
+                    .shots
+                    .into_iter()
+                    .map(|s| StoryShotDto {
+                        photo_id: s.photo_id,
+                        hold_ms: s.hold_ms,
+                        focus: [s.focus.0, s.focus.1],
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
 }

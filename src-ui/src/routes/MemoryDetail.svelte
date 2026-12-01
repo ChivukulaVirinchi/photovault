@@ -23,7 +23,7 @@
   import { collage } from "../lib/stores/collage.svelte";
   import type { PhotoSummaryDto } from "../lib/api/types";
   import type { MemoryCard } from "../lib/api/all";
-  import { slideshow } from "../lib/stores/slideshow.svelte";
+  import StoryPlayer from "../lib/components/StoryPlayer.svelte";
 
   interface Props { id: string }
   let { id }: Props = $props();
@@ -35,6 +35,7 @@
   let showAddDialog = $state(false);
   let scrollEl = $state<HTMLDivElement | undefined>(undefined);
   let actionBusy = $state(false);
+  let playing = $state(false);
   let loadSeq = 0;
   let mounted = true;
   let scrollRestored = false;
@@ -121,7 +122,7 @@
       .replace(/\b\w/g, (m) => m.toUpperCase());
   }
   function onGlobalKey(e: KeyboardEvent) {
-    if (ignoreShortcut(e)) return;
+    if (playing || ignoreShortcut(e)) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
       const ids = photos.map((p) => p.id);
       if (ids.length > 0) { selection.replace(new Set(ids)); e.preventDefault(); }
@@ -215,13 +216,11 @@
     }
   }
 
-  function startMemorySlideshow() {
+  /// Play the memory as a short story.
+  function playStory() {
     if (!card || photos.length === 0) return;
-    slideshow.start({
-      kind: "memory",
-      label: card.title,
-      ids: photos.map((p) => p.id),
-    });
+    selection.clear();
+    playing = true;
   }
 
   $effect(() => { void id; load(); });
@@ -241,7 +240,7 @@
       <button class="ghost icon-action" onclick={hideMemory} disabled={actionBusy} title="Hide this memory" aria-label="Hide this memory">
         <EyeOff size={15} strokeWidth={2} />
       </button>
-      <button class="ghost icon-action" onclick={startMemorySlideshow} disabled={photos.length === 0} title="Start slideshow" aria-label="Start memory slideshow">
+      <button class="ghost icon-action" onclick={playStory} disabled={photos.length === 0} title="Play as a story" aria-label="Play this memory as a story">
         <Play size={15} strokeWidth={2} />
       </button>
       <button class="ghost with-icon" onclick={() => collage.showBest({ photoIds: photos.map((p) => p.id) })}
@@ -259,6 +258,10 @@
 {/if}
 
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}
+
+{#if playing}
+  <StoryPlayer memoryId={id} onclose={() => (playing = false)} />
+{/if}
 
 <div class="page-scroll" bind:this={scrollEl} use:marqueeSelect={{ getAllIds: () => photos.map((p) => p.id) }}>
   <div class="pv-photo-grid">

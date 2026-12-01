@@ -13,6 +13,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(SCHEMA_SQL)?;
     conn.execute_batch(SEMANTIC_REVISION_SQL)?;
+    conn.execute_batch(TASTE_SQL)?;
     tracing::info!("Database schema created successfully");
     Ok(())
 }
@@ -38,6 +39,21 @@ CREATE TRIGGER IF NOT EXISTS semantic_revision_photo_delete AFTER DELETE ON phot
 END;
 ";
 
+/// What the user does with photos (looks at again, shares) and the taste
+/// learned from it. See `services::taste`.
+pub(crate) const TASTE_SQL: &str = "
+CREATE TABLE IF NOT EXISTS photo_engagement (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    views INTEGER NOT NULL DEFAULT 0,
+    shares INTEGER NOT NULL DEFAULT 0,
+    last_viewed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS photo_taste (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    score REAL NOT NULL
+);
+";
+
 const SCHEMA_SQL: &str = r#"
 -- ============================================================
 -- SCHEMA VERSION
@@ -48,7 +64,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
     applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-INSERT INTO schema_version (version) VALUES (33);
+INSERT INTO schema_version (version) VALUES (34);
 
 -- ============================================================
 -- LIBRARY META — key/value store for library-level bookkeeping

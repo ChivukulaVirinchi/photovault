@@ -471,6 +471,11 @@ pub async fn system_share_photo(
     let method = crate::platform_share::share_file(app, path)
         .await
         .map_err(|message| CommandError::Io { message })?;
+    // Sharing a photo says it matters; taste learns from it.
+    if let Some(lib) = state.library.read().await.as_ref() {
+        let db = lib.db.lock().await;
+        let _ = smriti::services::taste::record_share(&db.conn, &[args.photo_id]);
+    }
     Ok(ShareResultDto { method })
 }
 

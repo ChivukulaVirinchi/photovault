@@ -604,6 +604,65 @@ impl SemanticSearchService {
         Ok(out)
     }
 
+    /// Every indexed photo's vector, trashed photos included (with whether
+    /// they are), one at a time in file order, never all in memory at once.
+    /// Returns how many were read.
+    pub fn for_each_vector(
+        &self,
+        conn: &Connection,
+        mut each: impl FnMut(i64, bool, &[f32]),
+    ) -> rusqlite::Result<usize> {
+        let rows: Vec<(i64, i64, bool)> = {
+            let mut stmt = conn.prepare(
+                "SELECT s.photo_id, s.vector_offset, p.is_trashed
+                 FROM semantic_index_state s
+                 JOIN photos p ON p.id = s.photo_id
+                 WHERE s.model_key = ?1 AND s.status = 'indexed' AND s.vector_dim = ?2
+                 ORDER BY s.vector_offset",
+            )?;
+            let rows = stmt.query_map(params![SEMANTIC_MODEL_KEY, SEMANTIC_DIM as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let store = VectorStore::new(&self.drive_root)?;
+        let mut file = match File::open(store.vector_path()) {
+            Ok(file) => std::io::BufReader::new(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(error))),
+        };
+        let mut read = 0;
+        for (photo_id, offset, trashed) in rows {
+            if offset < 0 {
+                continue;
+            }
+            if let Ok(vector) = VectorStore::read_from(&mut file, offset as u64, SEMANTIC_DIM) {
+                each(photo_id, trashed, &vector);
+                read += 1;
+            }
+        }
+        Ok(read)
+    }
+
+    /// Store vectors as if these photos were indexed (tests elsewhere).
+    #[cfg(test)]
+    pub(crate) fn index_for_test(
+        &self,
+        conn: &Connection,
+        vectors: &[(i64, Vec<f32>)],
+    ) -> rusqlite::Result<()> {
+        let mut store = VectorStore::new(&self.drive_root)?;
+        let offsets = store.append_many(vectors.iter().map(|(_, v)| v.as_slice()))?;
+        for ((id, _), offset) in vectors.iter().zip(offsets) {
+            conn.execute(
+                "INSERT INTO semantic_index_state (photo_id, model_key, status, vector_offset, vector_dim)
+                 VALUES (?1, ?2, 'indexed', ?3, ?4)",
+                params![id, SEMANTIC_MODEL_KEY, offset as i64, SEMANTIC_DIM as i64],
+            )?;
+        }
+        Ok(())
+    }
+
     fn find_assets() -> Option<SemanticAssetPaths> {
         crate::bootstrap::asset_roots()
             .into_iter()

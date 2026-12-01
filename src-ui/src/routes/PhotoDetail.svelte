@@ -314,6 +314,16 @@
     }
   }
 
+  /// A photo looked at for a while (not just passed while arrowing through)
+  /// counts as viewed; photos people come back to teach Smriti their taste.
+  let viewTimer: ReturnType<typeof setTimeout> | undefined;
+  function noteViewed(photoId: number, seq: number) {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => {
+      if (mounted && seq === loadSeq) void call("photos_viewed", { photo_id: photoId }).catch(() => {});
+    }, 2500);
+  }
+
   function refreshPeople(photoId = id, seq = loadSeq) {
     void call<PersonDto[]>("photos_people_in_photo", { photo_id: photoId })
       .then((nextPeople) => {
@@ -354,6 +364,7 @@
       if (!mounted || seq !== loadSeq) return;
       photo = p;
       imageUrl = url;
+      noteViewed(photoId, seq);
       refreshPeople(photoId, seq);
       void call<AlbumDto[]>("photos_albums_for_photo", { photo_id: photoId })
         .then((nextAlbums) => {

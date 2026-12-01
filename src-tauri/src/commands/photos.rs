@@ -1044,3 +1044,19 @@ mod tests {
         assert!(!offset_page_has_more(400, 0, 400));
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct PhotoViewedArgs {
+    pub photo_id: i64,
+}
+
+/// Someone looked at this photo in the viewer for a while. Photos people
+/// come back to teach taste (`smriti::services::taste`).
+#[tauri::command]
+pub async fn photos_viewed(state: State<'_, AppState>, args: PhotoViewedArgs) -> CommandResult<()> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    smriti::services::taste::record_view(&db.conn, args.photo_id, chrono::Utc::now().timestamp())?;
+    Ok(())
+}

@@ -188,7 +188,8 @@ fn load_candidates(
                   (SELECT dgm.group_id FROM duplicate_group_members dgm WHERE dgm.photo_id = p.id LIMIT 1),
                   COALESCE((SELECT MAX(dgm.is_suggested_keep) FROM duplicate_group_members dgm
                             WHERE dgm.photo_id = p.id), 0),
-                  p.media_type = 'video'
+                  p.media_type = 'video',
+                  (SELECT score FROM photo_taste WHERE photo_id = p.id)
            FROM photos p
            WHERE p.id IN ({placeholders})
              AND p.is_trashed = FALSE
@@ -215,6 +216,7 @@ fn load_candidates(
             burst_runner_up: row.get::<_, Option<i64>>(10)?.is_some() && !row.get::<_, bool>(11)?,
             duplicate_runner_up: row.get::<_, Option<i64>>(12)?.is_some()
                 && !row.get::<_, bool>(13)?,
+            taste: row.get::<_, Option<f64>>(15)?.unwrap_or(0.0) as f32,
         };
         let mut groups = Vec::new();
         if let Some(group) = row.get::<_, Option<i64>>(10)? {
@@ -256,6 +258,9 @@ struct Signals {
     largest_face: f64,
     burst_runner_up: bool,
     duplicate_runner_up: bool,
+    /// How close the photo is to what this person treasures, -1..1 (see
+    /// `services::taste`); 0 until there's enough to know.
+    taste: f32,
 }
 
 impl Signals {
@@ -304,6 +309,9 @@ impl Signals {
         if self.duplicate_runner_up {
             score -= 0.8;
         }
+        // Like the photos they love: a nudge, never enough to beat a
+        // favourite (+3) or to bring back a rejected shot.
+        score += 1.2 * self.taste.clamp(-1.0, 1.0);
         Some(score)
     }
 }
