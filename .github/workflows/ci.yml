@@ -106,6 +106,29 @@ jobs:
       - run: npm run build --prefix src-ui
       - run: cargo check --all-targets -p smriti -p smriti-tauri
 
+  nix:
+    name: Nix build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      # Evaluates every flake output (package, NixOS module, dev shell)
+      # without building, so a broken module or overlay fails fast.
+      - run: nix flake check --no-build -L
+      # The real package build: Cargo.lock / package-lock.json must stay
+      # in sync with what Nix vendors, and the onnxruntime >= 1.23 assert
+      # must hold for the pinned nixpkgs.
+      - run: nix build .#smriti -L
+      # The wrapper must point Smriti at nixpkgs' ONNX Runtime, or face
+      # detection silently falls back to the in-app pack's copy. The wrapper
+      # may be a compiled binary, so grep reads it as text (-a).
+      - name: Wrapper sets ORT_DYLIB_PATH
+        run: |
+          ls -l result/bin
+          ort="$(grep -aho '/nix/store/[^"'"'"' [:cntrl:]]*/libonnxruntime\.so' result/bin/* | head -1)"
+          echo "ORT_DYLIB_PATH -> ${ort:-<not found>}"
+          test -n "$ort" && test -e "$ort"
+
   supply-chain:
     name: Supply chain (audit + deny)
     runs-on: ubuntu-latest
