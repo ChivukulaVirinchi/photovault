@@ -1,0 +1,267 @@
+//! "Same person?" suggestions: pairs of people who are probably one person
+//! split in two (lighting, age, glasses, angle).
+//!
+//! Clustering already merges pairs it is sure about. This finds the pairs
+//! just below that bar and asks, rather than guessing: a wrong automatic
+//! merge is far more costly than a question. Nothing here merges anything.
+//!
+//! Pairs are scored the way the clustering merge pass scores them: the mean
+//! of the three closest face pairs across the two people's galleries. A pair
+//! is never suggested when the people appear together in a photo, when they
+//! were marked as different ("Never"), or while snoozed ("Not now").
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
+
+use crate::db::face_repo::FaceRepo;
+
+/// Lowest score worth asking about. The merge pass merges on its own from
+/// 0.55, so asking starts a little below where it stops being sure.
+pub const ASK_FROM: f32 = 0.40;
+
+/// Cheap first cut on the average faces, before scoring a pair properly.
+const CENTROID_FLOOR: f32 = 0.25;
+
+/// Same top-k as the clustering merge pass.
+const TOP_K: usize = 3;
+
+/// Unnamed people considered, largest first. Named people always are.
+const MAX_UNNAMED: usize = 500;
+
+/// How long "Not now" keeps a pair from being asked again.
+pub const SNOOZE_DAYS: i64 = 30;
+
+const SNOOZE_KEY: &str = "people.same_person_snoozed";
+
+/// Two people who may be the same, `a < b`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SamePersonPair {
+    pub a: i64,
+    pub b: i64,
+    pub score: f32,
+}
+
+struct Person {
+    named: bool,
+    faces: i64,
+    gallery: Vec<Vec<f32>>,
+    centroid: Vec<f32>,
+}
+
+/// Up to `limit` pairs worth asking about, those involving a named person
+/// first, then closest first.
+pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Vec<SamePersonPair>> {
+    let repo = FaceRepo::new(conn);
+    let mut people = load_people(conn, &repo)?;
+    if people.len() < 2 {
+        return Ok(Vec::new());
+    }
+
+    let cannot = repo.get_cannot_merge_map()?;
+    let snoozed = snoozed_pairs(conn, now)?;
+    let mut photos: HashMap<i64, HashSet<i64>> = HashMap::new();
+    for (cluster, photo) in repo.get_cluster_photo_ids()? {
+        photos.entry(cluster).or_default().insert(photo);
+    }
+
+    // Unnamed people beyond the cap would make the pass quadratic in the
+    // number of strangers; the largest are the ones worth asking about.
+    let mut unnamed: Vec<(i64, i64)> = people
+        .iter()
+        .filter(|(_, p)| !p.named)
+        .map(|(&id, p)| (id, p.faces))
+        .collect();
+    if unnamed.len() > MAX_UNNAMED {
+        unnamed.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+        for (id, _) in unnamed.drain(MAX_UNNAMED..) {
+            people.remove(&id);
+        }
+    }
+
+    let mut ids: Vec<i64> = people.keys().copied().collect();
+    ids.sort_unstable();
+    let mut found = Vec::new();
+    for (i, &a) in ids.iter().enumerate() {
+        for &b in &ids[i + 1..] {
+            let (pa, pb) = (&people[&a], &people[&b]);
+            if dot(&pa.centroid, &pb.centroid) < CENTROID_FLOOR
+                || cannot.get(&a).is_some_and(|s| s.contains(&b))
+                || snoozed.contains(&(a, b))
+                || photos
+                    .get(&a)
+                    .zip(photos.get(&b))
+                    .is_some_and(|(x, y)| x.iter().any(|p| y.contains(p)))
+            {
+                continue;
+            }
+            let score = top_k_mean(&pa.gallery, &pb.gallery);
+            if score >= ASK_FROM {
+                found.push((pa.named || pb.named, SamePersonPair { a, b, score }));
+            }
+        }
+    }
+    found.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.score.total_cmp(&x.1.score)));
+    Ok(found.into_iter().take(limit).map(|(_, p)| p).collect())
+}
+
+/// "Not now": don't ask about this pair for [`SNOOZE_DAYS`].
+pub fn snooze(conn: &Connection, a: i64, b: i64, now: i64) -> SqliteResult<()> {
+    let mut map = read_snoozes(conn)?;
+    map.retain(|_, until| *until > now);
+    map.insert(pair_key(a, b), now + SNOOZE_DAYS * 86_400);
+    let value = serde_json::to_string(&map).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "INSERT INTO library_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![SNOOZE_KEY, value],
+    )?;
+    Ok(())
+}
+
+/// "Never": these two are different people, for clustering and merging too.
+pub fn never(conn: &Connection, a: i64, b: i64) -> SqliteResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO cluster_cannot_merge (cluster_a_id, cluster_b_id) VALUES (?1, ?2)",
+        params![a.min(b), a.max(b)],
+    )?;
+    Ok(())
+}
+
+/// A person's clearest faces, best first, for showing them side by side.
+pub fn sample_faces(conn: &Connection, cluster_id: i64, limit: usize) -> SqliteResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id FROM faces f JOIN photos p ON p.id = f.photo_id
+         WHERE f.cluster_id = ?1 AND f.user_confirmed >= 0 AND p.is_trashed = FALSE
+         ORDER BY f.user_confirmed DESC, f.confidence DESC, f.id
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![cluster_id, limit as i64], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn load_people(conn: &Connection, repo: &FaceRepo) -> SqliteResult<HashMap<i64, Person>> {
+    let mut people: HashMap<i64, Person> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, name IS NOT NULL AND TRIM(name) != '', face_count FROM face_clusters",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, named, faces) = row?;
+            people.insert(
+                id,
+                Person {
+                    named,
+                    faces,
+                    gallery: Vec::new(),
+                    centroid: Vec::new(),
+                },
+            );
+        }
+    }
+    for g in repo.get_gallery_embeddings()? {
+        if let Some(person) = people.get_mut(&g.cluster_id) {
+            person
+                .gallery
+                .push(unit(g.embedding.vector.iter().copied().collect()));
+        }
+    }
+    people.retain(|_, p| !p.gallery.is_empty());
+    for person in people.values_mut() {
+        let mut sum = vec![0.0f32; person.gallery[0].len()];
+        for v in &person.gallery {
+            for (s, x) in sum.iter_mut().zip(v) {
+                *s += x;
+            }
+        }
+        person.centroid = unit(sum);
+    }
+    Ok(people)
+}
+
+fn snoozed_pairs(conn: &Connection, now: i64) -> SqliteResult<HashSet<(i64, i64)>> {
+    Ok(read_snoozes(conn)?
+        .into_iter()
+        .filter(|(_, until)| *until > now)
+        .filter_map(|(key, _)| {
+            let (a, b) = key.split_once('-')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .collect())
+}
+
+fn read_snoozes(conn: &Connection) -> SqliteResult<HashMap<String, i64>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM library_meta WHERE key = ?1",
+            params![SNOOZE_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+fn pair_key(a: i64, b: i64) -> String {
+    format!("{}-{}", a.min(b), a.max(b))
+}
+
+fn unit(mut v: Vec<f32>) -> Vec<f32> {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        v.iter_mut().for_each(|x| *x /= norm);
+    }
+    v
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn top_k_mean(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+    let mut best = [f32::NEG_INFINITY; TOP_K];
+    for x in a {
+        for y in b {
+            let s = dot(x, y);
+            if s > best[TOP_K - 1] {
+                best[TOP_K - 1] = s;
+                best.sort_by(|p, q| q.total_cmp(p));
+            }
+        }
+    }
+    let kept: Vec<f32> = best.into_iter().filter(|s| s.is_finite()).collect();
+    if kept.is_empty() {
+        0.0
+    } else {
+        kept.iter().sum::<f32>() / kept.len() as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_k_mean_averages_the_three_closest_pairs() {
+        let a = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let b = vec![vec![1.0, 0.0], vec![0.6, 0.8]];
+        // Pair scores: 1.0, 0.6, 0.0, 0.8 -> best three 1.0, 0.8, 0.6.
+        assert!((top_k_mean(&a, &b) - 0.8).abs() < 1e-6);
+        // Fewer than three pairs: the mean of what there is.
+        assert!((top_k_mean(&[vec![1.0, 0.0]], &[vec![0.6, 0.8]]) - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pair_keys_ignore_order() {
+        assert_eq!(pair_key(9, 4), "4-9");
+        assert_eq!(pair_key(4, 9), "4-9");
+    }
+}

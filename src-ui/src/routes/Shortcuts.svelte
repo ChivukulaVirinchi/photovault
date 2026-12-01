@@ -33,6 +33,7 @@
       rows: [
         ["← / →", "Previous / next"],
         ["I", "Info"],
+        ["P", "People in the photo"],
         ["S", "Favourite"],
         ["A", "Add to album"],
         ["+ / − / 0", "Zoom in / out / fit"],

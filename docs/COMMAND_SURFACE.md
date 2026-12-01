@@ -521,6 +521,11 @@ ledger. Re-running the same archive set resumes idempotently.
 | `people.face_ignore` | `{ face_id: i64 }` | `String` | "not a face": the detection leaves its person and is never grouped again; undo token |
 | `people.face_skip` | `{ face_id: i64 }` | `String` | "not sure" in review: the face stops coming up for review; undo token |
 | `people.face_reassign` | `{ face_id: i64, cluster_id: i64 }` | `String` | moves a face to another cluster; undo token |
+| `people.photo_faces` | `{ photo_id: i64 }` | `Vec<PhotoFaceDto>` | faces in the photo, left to right: `face_id`, normalised `bbox` `[x, y, w, h]`, `person_id`, `name`, `confirmed`, `crop_path`; "not a face" ones left out |
+| `people.face_add` | `{ photo_id: i64, bbox: [f32; 4], person_id: Option<i64> }` | `PhotoFaceDto` | a face the detector missed: the detector runs again on that area at a low threshold, and the face found is aligned and embedded like any other. `Conflict` if no face is found there or it overlaps a marked face; `MlUnavailable` without the face models; videos refused |
+| `people.face_remove_added` | `{ face_id: i64 }` | `()` | undo `face_add` (faces added this run only) |
+| `people.same_person_suggestions` | `{ limit: Option<u32> }` | `Vec<SamePersonDto>` | pairs of people who are probably one (gallery score from 0.40, below the 0.55 automatic merge), never in the same photo, not marked different or snoozed; named people first. Each has `a`, `b`, `score`, a few face crops per side and `keep_id` (named, else more photos) |
+| `people.same_person_decide` | `{ a: i64, b: i64, decision: "not_now" \| "never" }` | `()` | `not_now` snoozes the pair for 30 days; `never` marks them different for good (clustering and merging respect it). "Same person" is `people.merge` |
 | `people.face_undo` | `{ token: String }` | `()` | restores the face exactly as it was before that decision (person, decision, "not this person" marks, galleries, review rows, skip); `Conflict` if the face changed since or the token is unknown. Tokens live for the app run (last 50) |
 | `people.face_suggest_clusters` | `{ face_id: i64, limit: Option<u32> }` | `Vec<ClusterSuggestionDto>` | suggestions for reassign dialog |
 | `people.k_similar_to_cluster` | `{ cluster_id: i64, k: u32 }` | `Vec<FaceDetailDto>` | nearest face candidates for review |

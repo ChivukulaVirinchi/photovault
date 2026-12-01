@@ -25,6 +25,7 @@ pub mod raw_containers;
 #[cfg(feature = "raw")]
 pub mod raw_preview;
 pub mod reindexer;
+pub mod same_person;
 pub mod scanner;
 pub mod search;
 pub mod self_replace;

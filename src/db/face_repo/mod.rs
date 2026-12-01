@@ -49,6 +49,19 @@ pub struct FaceDetail {
     pub user_confirmed: i32,
 }
 
+/// A face in one photo, as the photo's People panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoFace {
+    pub face_id: i64,
+    /// Normalised (x, y, width, height) in display orientation.
+    pub bbox: (f32, f32, f32, f32),
+    pub cluster_id: Option<i64>,
+    /// The person's name, if they have one.
+    pub name: Option<String>,
+    /// The user said this face is this person.
+    pub confirmed: bool,
+}
+
 /// Face database repository
 /// What a merge changed, so it can be undone.
 #[derive(Debug, Clone, PartialEq, Eq)]

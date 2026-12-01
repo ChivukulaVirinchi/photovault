@@ -996,6 +996,332 @@ pub async fn people_delete(
     Ok(())
 }
 
+// ---------- faces in a photo ----------
+
+#[derive(Debug, Deserialize)]
+pub struct PhotoFacesArgs {
+    pub photo_id: i64,
+}
+
+/// A face in one photo, for the photo's People panel.
+#[derive(Debug, Serialize)]
+pub struct PhotoFaceDto {
+    pub face_id: i64,
+    /// Normalised `[x, y, width, height]` in display orientation.
+    pub bbox: [f32; 4],
+    pub person_id: Option<i64>,
+    pub name: Option<String>,
+    /// The user said this face is this person.
+    pub confirmed: bool,
+    /// Library-relative path of the face crop.
+    pub crop_path: String,
+}
+
+impl From<smriti::db::face_repo::PhotoFace> for PhotoFaceDto {
+    fn from(f: smriti::db::face_repo::PhotoFace) -> Self {
+        Self {
+            face_id: f.face_id,
+            bbox: [f.bbox.0, f.bbox.1, f.bbox.2, f.bbox.3],
+            person_id: f.cluster_id,
+            name: f.name,
+            confirmed: f.confirmed,
+            crop_path: format!(".photovault/faces/{}.jpg", f.face_id),
+        }
+    }
+}
+
+/// The faces in a photo and who each one is, left to right.
+#[tauri::command]
+pub async fn people_photo_faces(
+    state: State<'_, AppState>,
+    args: PhotoFacesArgs,
+) -> CommandResult<Vec<PhotoFaceDto>> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    Ok(FaceRepo::new(&db.conn)
+        .faces_in_photo(args.photo_id)?
+        .into_iter()
+        .map(PhotoFaceDto::from)
+        .collect())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FaceAddArgs {
+    pub photo_id: i64,
+    /// Normalised `[x, y, width, height]` the user drew, display orientation.
+    pub bbox: [f32; 4],
+    /// Who it is; `None` leaves the face for clustering to place.
+    pub person_id: Option<i64>,
+}
+
+/// Faces added by hand during this run, which [`people_face_remove_added`]
+/// may delete again (Undo).
+static ADDED_FACES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+fn drawn_box_is_valid([x, y, w, h]: [f32; 4]) -> bool {
+    [x, y, w, h].iter().all(|v| v.is_finite())
+        && x >= 0.0
+        && y >= 0.0
+        && w > 0.0
+        && h > 0.0
+        && x + w <= 1.0001
+        && y + h <= 1.0001
+}
+
+/// A face the detector missed, marked by hand. The detector looks again in
+/// just that area and the face is embedded like any other, so it counts for
+/// its person in search and on their page.
+#[tauri::command]
+pub async fn people_face_add(
+    state: State<'_, AppState>,
+    args: FaceAddArgs,
+) -> CommandResult<PhotoFaceDto> {
+    use smriti::services::face_processor::{iou, FaceProcessor, ManualFaceError};
+
+    if !drawn_box_is_valid(args.bbox) {
+        return Err(CommandError::Validation {
+            field: "bbox".into(),
+            reason: "the area must lie inside the photo".into(),
+        });
+    }
+    let (db, drive_root) = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        (lib.db.clone(), lib.drive_root.clone())
+    };
+    let (relative, orientation) = {
+        let db = db.lock().await;
+        if let Some(person) = args.person_id {
+            ensure_face_cluster(&db.conn, person)?;
+        }
+        let row: Option<(String, i32, String)> = db
+            .conn
+            .query_row(
+                "SELECT file_path, COALESCE(orientation, 1), media_type FROM photos WHERE id = ?1",
+                rusqlite::params![args.photo_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (relative, orientation, media) =
+            row.ok_or_else(|| CommandError::not_found("photo", args.photo_id))?;
+        if media == "video" {
+            return Err(CommandError::Validation {
+                field: "photo_id".into(),
+                reason: "faces can only be added to photos".into(),
+            });
+        }
+        (relative, orientation)
+    };
+    let path =
+        smriti::services::path_util::safe_join_relative(&drive_root, &relative).map_err(|e| {
+            CommandError::Internal {
+                message: e.to_string(),
+            }
+        })?;
+    let model_dir = smriti::bootstrap::model_dir();
+    let [x, y, w, h] = args.bbox;
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        FaceProcessor::find_manual_face(&path, orientation, (x, y, w, h), &model_dir)
+    })
+    .await
+    .map_err(|e| CommandError::Internal {
+        message: e.to_string(),
+    })?;
+    let face = match found {
+        Ok(face) => face,
+        Err(ManualFaceError::NoFace) => {
+            return Err(CommandError::Conflict {
+                reason: "Smriti couldn't find a face there. Try drawing around the whole head."
+                    .into(),
+            })
+        }
+        Err(ManualFaceError::Unavailable(reason)) => {
+            return Err(CommandError::MlUnavailable { reason })
+        }
+        Err(ManualFaceError::Image(message)) => return Err(CommandError::Internal { message }),
+    };
+
+    let db = db.lock().await;
+    let repo = FaceRepo::new(&db.conn);
+    if let Some(existing) = repo
+        .faces_in_photo(args.photo_id)?
+        .into_iter()
+        .find(|f| iou(f.bbox, face.bbox) > 0.45)
+    {
+        return Err(CommandError::Conflict {
+            reason: format!(
+                "That face is already marked{}. Pick it instead.",
+                existing
+                    .name
+                    .map(|n| format!(" as {n}"))
+                    .unwrap_or_default()
+            ),
+        });
+    }
+    let face_id = FaceProcessor::insert_manual_face(&db.conn, &drive_root, args.photo_id, &face)?;
+    if let Some(person) = args.person_id {
+        repo.confirm_face_to_cluster(face_id, person)?;
+    }
+    {
+        let mut added = ADDED_FACES.lock().unwrap_or_else(|e| e.into_inner());
+        added.push(face_id);
+        let excess = added.len().saturating_sub(FACE_UNDO_KEPT);
+        added.drain(..excess);
+    }
+    repo.faces_in_photo(args.photo_id)?
+        .into_iter()
+        .find(|f| f.face_id == face_id)
+        .map(PhotoFaceDto::from)
+        .ok_or_else(|| CommandError::not_found("face", face_id))
+}
+
+/// Undo [`people_face_add`]: delete a face added by hand in this run.
+#[tauri::command]
+pub async fn people_face_remove_added(
+    state: State<'_, AppState>,
+    args: FaceIgnoreArgs,
+) -> CommandResult<()> {
+    {
+        let mut added = ADDED_FACES.lock().unwrap_or_else(|e| e.into_inner());
+        let at = added
+            .iter()
+            .position(|&id| id == args.face_id)
+            .ok_or_else(|| CommandError::Conflict {
+                reason: "that can no longer be undone".into(),
+            })?;
+        added.remove(at);
+    }
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    FaceRepo::new(&db.conn).delete_face(args.face_id)?;
+    let _ = std::fs::remove_file(
+        smriti::services::face_processor::FaceProcessor::faces_dir(&lib.drive_root)
+            .join(format!("{}.jpg", args.face_id)),
+    );
+    Ok(())
+}
+
+// ---------- same person? ----------
+
+#[derive(Debug, Deserialize)]
+pub struct SamePersonArgs {
+    pub limit: Option<u32>,
+}
+
+/// Two people who may be one, with a few faces of each.
+#[derive(Debug, Serialize)]
+pub struct SamePersonDto {
+    pub a: PersonDto,
+    pub b: PersonDto,
+    pub score: f32,
+    /// Library-relative face crop paths, clearest first.
+    pub a_faces: Vec<String>,
+    pub b_faces: Vec<String>,
+    /// Who a merge should keep: the named one, else the one in more photos.
+    pub keep_id: i64,
+}
+
+/// Pairs of people who are probably one person, to ask about.
+#[tauri::command]
+pub async fn people_same_person_suggestions(
+    state: State<'_, AppState>,
+    args: SamePersonArgs,
+) -> CommandResult<Vec<SamePersonDto>> {
+    use smriti::services::same_person;
+
+    let limit = args.limit.unwrap_or(3).clamp(1, 20) as usize;
+    let (db, drive_root) = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        (lib.db.clone(), lib.drive_root.clone())
+    };
+    let db_path = db_path_for(&drive_root);
+    let now = chrono::Utc::now().timestamp();
+    let pairs = tauri::async_runtime::spawn_blocking(move || -> CommandResult<_> {
+        let conn = open_secondary(&db_path)?;
+        let crops = |id| -> CommandResult<Vec<String>> {
+            Ok(same_person::sample_faces(&conn, id, 4)?
+                .into_iter()
+                .map(|f| format!(".photovault/faces/{f}.jpg"))
+                .collect())
+        };
+        let mut out = Vec::new();
+        for p in same_person::suggestions(&conn, limit, now)? {
+            let (a, b) = (crops(p.a)?, crops(p.b)?);
+            out.push((p, a, b));
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| CommandError::Internal {
+        message: e.to_string(),
+    })??;
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut people: std::collections::HashMap<i64, PersonDto> =
+        load_clusters_with_thumbnail_paths(db, drive_root, None)
+            .await?
+            .into_iter()
+            .map(|c| (c.id, PersonDto::from(c)))
+            .collect();
+    Ok(pairs
+        .into_iter()
+        .filter_map(|(p, a_faces, b_faces)| {
+            let a = people.remove(&p.a)?;
+            let b = people.remove(&p.b)?;
+            let keep_id = match (a.name.is_some(), b.name.is_some()) {
+                (true, false) => a.id,
+                (false, true) => b.id,
+                _ if b.photo_count > a.photo_count => b.id,
+                _ => a.id,
+            };
+            Some(SamePersonDto {
+                a,
+                b,
+                score: p.score,
+                a_faces,
+                b_faces,
+                keep_id,
+            })
+        })
+        .collect())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SamePersonDecideArgs {
+    pub a: i64,
+    pub b: i64,
+    /// "not_now" or "never". "Same person" is [`people_merge`].
+    pub decision: String,
+}
+
+/// Answer a "same person?" question without merging.
+#[tauri::command]
+pub async fn people_same_person_decide(
+    state: State<'_, AppState>,
+    args: SamePersonDecideArgs,
+) -> CommandResult<()> {
+    use smriti::services::same_person;
+
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    match args.decision.as_str() {
+        "not_now" => same_person::snooze(&db.conn, args.a, args.b, chrono::Utc::now().timestamp())?,
+        "never" => same_person::never(&db.conn, args.a, args.b)?,
+        _ => {
+            return Err(CommandError::Validation {
+                field: "decision".into(),
+                reason: "expected \"not_now\" or \"never\"".into(),
+            })
+        }
+    }
+    Ok(())
+}
+
 // ---------- jobs ----------
 
 #[derive(Debug, Serialize, Clone)]

@@ -245,3 +245,164 @@ fn not_a_face_and_not_sure_can_be_undone() {
     repo.restore_face(&before).unwrap();
     assert_eq!(repo.count_unconfirmed_global().unwrap().0, 1);
 }
+
+fn face_with(
+    db: &smriti::db::Database,
+    photo_id: i64,
+    cluster_id: Option<i64>,
+    direction: [f32; 2],
+) -> i64 {
+    let face = insert_face(db, photo_id, cluster_id);
+    let mut v = vec![0.0f32; 512];
+    v[0] = direction[0];
+    v[1] = direction[1];
+    let bytes: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
+    db.conn
+        .execute(
+            "UPDATE faces SET embedding = ?1 WHERE id = ?2",
+            params![bytes, face],
+        )
+        .unwrap();
+    face
+}
+
+fn refresh(db: &smriti::db::Database, clusters: &[i64]) {
+    let repo = FaceRepo::new(&db.conn);
+    for &c in clusters {
+        // Confirming one face per person rebuilds its stats and gallery.
+        let face: i64 = db
+            .conn
+            .query_row(
+                "SELECT id FROM faces WHERE cluster_id = ?1 LIMIT 1",
+                [c],
+                |r| r.get(0),
+            )
+            .unwrap();
+        repo.confirm_face(face).unwrap();
+    }
+}
+
+#[test]
+fn putting_a_face_with_someone_clears_an_earlier_not_this_person() {
+    let (_dir, db) = common::make_library();
+    cluster(&db, 1, Some("Asha"));
+    cluster(&db, 2, Some("Ravi"));
+    let face = insert_face(&db, 1, Some(1));
+    let repo = FaceRepo::new(&db.conn);
+
+    // "Not Ravi", then later the user moves it to Ravi after all.
+    db.conn
+        .execute(
+            "INSERT INTO face_negatives (face_id, not_cluster_id) VALUES (?1, 2)",
+            [face],
+        )
+        .unwrap();
+    repo.reassign_face(face, 2, 1).unwrap();
+    assert_eq!(negatives(&db, face), vec![1], "only the person it left");
+
+    // The same holds for confirming it into a person and for "Yes".
+    repo.confirm_face_to_cluster(face, 1).unwrap();
+    assert_eq!(negatives(&db, face), Vec::<i64>::new());
+    db.conn
+        .execute(
+            "INSERT INTO face_negatives (face_id, not_cluster_id) VALUES (?1, 1)",
+            [face],
+        )
+        .unwrap();
+    repo.confirm_face(face).unwrap();
+    assert_eq!(negatives(&db, face), Vec::<i64>::new());
+}
+
+#[test]
+fn a_photo_lists_its_faces_left_to_right_without_set_aside_ones() {
+    let (_dir, db) = common::make_library();
+    cluster(&db, 1, Some("Asha"));
+    let right = insert_face(&db, 1, Some(1));
+    let left = insert_face(&db, 1, None);
+    let poster = insert_face(&db, 1, None);
+    db.conn
+        .execute("UPDATE faces SET bbox_x = 0.6 WHERE id = ?1", [right])
+        .unwrap();
+    db.conn
+        .execute("UPDATE faces SET bbox_x = 0.05 WHERE id = ?1", [left])
+        .unwrap();
+    let repo = FaceRepo::new(&db.conn);
+    repo.ignore_face(poster).unwrap();
+    repo.confirm_face(right).unwrap();
+
+    let faces = repo.faces_in_photo(1).unwrap();
+    let ids: Vec<i64> = faces.iter().map(|f| f.face_id).collect();
+    assert_eq!(ids, vec![left, right]);
+    assert_eq!(faces[1].name.as_deref(), Some("Asha"));
+    assert!(faces[1].confirmed);
+    assert_eq!(faces[0].cluster_id, None);
+}
+
+#[test]
+fn deleting_a_hand_added_face_updates_its_person() {
+    let (_dir, db) = common::make_library();
+    cluster(&db, 1, Some("Asha"));
+    insert_face(&db, 1, Some(1));
+    let added = insert_face(&db, 2, None);
+    let repo = FaceRepo::new(&db.conn);
+    repo.confirm_face_to_cluster(added, 1).unwrap();
+    let photos = |db: &smriti::db::Database| -> i64 {
+        db.conn
+            .query_row(
+                "SELECT photo_count FROM face_clusters WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(photos(&db), 2);
+
+    repo.delete_face(added).unwrap();
+    assert_eq!(photos(&db), 1);
+    assert!(repo.faces_in_photo(2).unwrap().is_empty());
+}
+
+#[test]
+fn same_person_asks_about_close_people_and_remembers_the_answer() {
+    use smriti::services::same_person;
+
+    let (_dir, db) = common::make_library();
+    cluster(&db, 1, Some("Asha"));
+    cluster(&db, 2, None); // Asha in different light
+    cluster(&db, 3, None); // someone else
+    cluster(&db, 4, None); // close to both, but in photos with each of them
+    face_with(&db, 1, Some(1), [1.0, 0.0]);
+    face_with(&db, 2, Some(1), [0.95, 0.31]);
+    face_with(&db, 3, Some(2), [0.9, 0.44]);
+    face_with(&db, 4, Some(3), [-0.2, 0.98]);
+    face_with(&db, 1, Some(4), [0.9, 0.44]);
+    face_with(&db, 3, Some(4), [0.9, 0.44]);
+    refresh(&db, &[1, 2, 3, 4]);
+    let now = 1_700_000_000;
+
+    let asked = same_person::suggestions(&db.conn, 10, now).unwrap();
+    let pairs: Vec<(i64, i64)> = asked.iter().map(|p| (p.a, p.b)).collect();
+    assert_eq!(pairs, vec![(1, 2)], "{asked:?}");
+    assert!(asked[0].score > 0.8);
+
+    // "Not now" hides the pair for a while, then it is asked again.
+    same_person::snooze(&db.conn, 2, 1, now).unwrap();
+    assert!(same_person::suggestions(&db.conn, 10, now + 86_400)
+        .unwrap()
+        .is_empty());
+    let later = now + (same_person::SNOOZE_DAYS + 1) * 86_400;
+    assert_eq!(
+        same_person::suggestions(&db.conn, 10, later).unwrap().len(),
+        1
+    );
+
+    // "Never" is for good, and merging is refused too.
+    same_person::never(&db.conn, 1, 2).unwrap();
+    assert!(same_person::suggestions(&db.conn, 10, later)
+        .unwrap()
+        .is_empty());
+    assert!(FaceRepo::new(&db.conn)
+        .merge_clusters(2, 1)
+        .unwrap()
+        .is_none());
+}

@@ -4,7 +4,7 @@ use rusqlite::{params, params_from_iter, Result as SqliteResult};
 
 use crate::ml::FaceEmbedding;
 
-use super::{FaceClusterRecord, FaceDetail, FaceRepo, FaceStatus, GalleryEmbedding};
+use super::{FaceClusterRecord, FaceDetail, FaceRepo, FaceStatus, GalleryEmbedding, PhotoFace};
 
 /// (photo_id, x, y, width, height), normalised.
 type FaceBoxRow = (i64, f32, f32, f32, f32);
@@ -197,6 +197,28 @@ impl<'a> FaceRepo<'a> {
             })?
             .collect();
         rows
+    }
+
+    /// The faces in one photo, left to right, with who each one is. Faces
+    /// set aside as "not a face" are left out.
+    pub fn faces_in_photo(&self, photo_id: i64) -> SqliteResult<Vec<PhotoFace>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height,
+                    f.cluster_id, fc.name, f.user_confirmed
+             FROM faces f LEFT JOIN face_clusters fc ON fc.id = f.cluster_id
+             WHERE f.photo_id = ?1 AND f.user_confirmed >= 0
+             ORDER BY f.bbox_x, f.id",
+        )?;
+        let rows = stmt.query_map(params![photo_id], |row| {
+            Ok(PhotoFace {
+                face_id: row.get(0)?,
+                bbox: (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?),
+                cluster_id: row.get(5)?,
+                name: row.get(6)?,
+                confirmed: row.get::<_, i32>(7)? == 1,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Get person names for a photo (faces detected in this photo with cluster names)

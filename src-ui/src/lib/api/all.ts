@@ -129,6 +129,25 @@ export const people = {
       cluster_id: clusterId,
       k: k ?? 20,
     }),
+  /// The faces in one photo, left to right, with who each one is.
+  photoFaces: (photoId: number) =>
+    call<PhotoFaceDto[]>("people_photo_faces", { photo_id: photoId }),
+  /// Mark a face the detector missed; `bbox` is normalised [x, y, w, h].
+  faceAdd: (photoId: number, bbox: [number, number, number, number], personId: number | null) =>
+    mutate(call<PhotoFaceDto>("people_face_add", {
+      photo_id: photoId,
+      bbox,
+      person_id: personId,
+    })),
+  /// Undo `faceAdd`.
+  faceRemoveAdded: (faceId: number) =>
+    mutate(call<null>("people_face_remove_added", { face_id: faceId })),
+  /// Pairs of people who are probably one person.
+  samePerson: (limit = 3) =>
+    call<SamePersonDto[]>("people_same_person_suggestions", { limit }),
+  /// "Not now" or "Never" for a pair; "Same person" is `merge`.
+  samePersonDecide: (a: number, b: number, decision: "not_now" | "never") =>
+    mutate(call<null>("people_same_person_decide", { a, b, decision })),
   reviewFaceCount: () =>
     call<ReviewFaceCountDto>("people_review_face_count"),
   nextUnconfirmedFaces: (limit = 200, excludedFaceIds: number[] = []) =>
@@ -146,6 +165,25 @@ export interface FaceDetailDto {
   confidence: number;
   user_confirmed: number;
   thumbnail_path: string | null;
+}
+
+export interface PhotoFaceDto {
+  face_id: number;
+  /// Normalised [x, y, width, height] in display orientation.
+  bbox: [number, number, number, number];
+  person_id: number | null;
+  name: string | null;
+  confirmed: boolean;
+  crop_path: string;
+}
+
+export interface SamePersonDto {
+  a: PersonDto;
+  b: PersonDto;
+  score: number;
+  a_faces: string[];
+  b_faces: string[];
+  keep_id: number;
 }
 
 export interface ClusterSuggestionDto {

@@ -14,8 +14,22 @@
     faceId: number;
     onclose: () => void;
     onsuccess?: () => void;
+    /// Replaces the default move; the dialog closes once it resolves.
+    onpick?: (personId: number) => Promise<void>;
+    title?: string;
+    hint?: string;
+    /// Shows a quiet way out that decides nothing, e.g. "Leave unnamed".
+    skipLabel?: string;
   }
-  let { faceId, onclose, onsuccess }: Props = $props();
+  let {
+    faceId,
+    onclose,
+    onsuccess,
+    onpick,
+    title = "Move face to…",
+    hint = "Pick a target person cluster. The face will be reassigned immediately.",
+    skipLabel,
+  }: Props = $props();
 
   let suggestions = $state<ClusterSuggestionDto[]>([]);
   let allPeople = $state<PersonDto[]>([]);
@@ -62,6 +76,12 @@
     if (busy) return;
     busy = true;
     try {
+      if (onpick) {
+        await onpick(clusterId);
+        if (!mounted) return;
+        onclose();
+        return;
+      }
       const token = await people.faceReassign(faceId, clusterId);
       // The person page refreshes either way; Undo moves the face back.
       offerFaceUndo(token, "Moved to someone else", () => onsuccess?.());
@@ -125,10 +145,8 @@
     aria-label="Reassign face"
   >
     <header>
-      <h3>Move face to…</h3>
-      <p class="hint">
-        Pick a target person cluster. The face will be reassigned immediately.
-      </p>
+      <h3>{title}</h3>
+      <p class="hint">{hint}</p>
     </header>
 
     {#if error}<p class="error">{error}</p>{/if}
@@ -227,6 +245,12 @@
           </li>
         {/if}
       </ul>
+    {/if}
+
+    {#if skipLabel}
+      <footer>
+        <button class="skip" onclick={requestClose} disabled={busy}>{skipLabel}</button>
+      </footer>
     {/if}
   </div>
 </div>
@@ -397,5 +421,25 @@
   .count {
     color: var(--ink-muted);
     font-size: var(--t-xs);
+  }
+  footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: var(--s-2) var(--s-4);
+    border-top: 1px solid var(--line-soft);
+    flex-shrink: 0;
+  }
+  .skip {
+    background: transparent;
+    border: none;
+    color: var(--ink-muted);
+    font-size: var(--t-sm);
+    padding: 6px var(--s-2);
+    border-radius: var(--r-sm, 6px);
+    cursor: pointer;
+  }
+  .skip:hover {
+    color: var(--ink);
+    background: var(--bg-card);
   }
 </style>

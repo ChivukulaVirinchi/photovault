@@ -27,6 +27,7 @@
   import Star from "lucide-svelte/icons/star";
   import Trash2 from "lucide-svelte/icons/trash-2";
   import X from "lucide-svelte/icons/x";
+  import ScanFace from "lucide-svelte/icons/scan-face";
   import { photos, type ExifExtras, type TimelineNeighbors } from "../lib/api/photos";
   import { system } from "../lib/api/system";
   import { stacks, trash, type PhotoStack } from "../lib/api/all";
@@ -42,6 +43,7 @@
   import { extractDominantColor, type RGB } from "../lib/dominantColor";
   import ZoomImage from "../lib/components/ZoomImage.svelte";
   import AddToAlbumDialog from "../lib/components/AddToAlbumDialog.svelte";
+  import PhotoFaces from "../lib/components/PhotoFaces.svelte";
   import type { ZoomApi } from "../lib/zoomApi";
   import type { Map as MapInstance } from "maplibre-gl";
   import { ensureTileCache, loadMapLibre } from "../lib/tile-cache";
@@ -57,6 +59,8 @@
   let photo = $state<PhotoDto | null>(null);
   let imageUrl = $state<string | null>(null);
   let people = $state<PersonDto[]>([]);
+  /// Who is in the photo, being edited on the photo itself.
+  let faceEdit = $state(false);
   let albums = $state<AlbumDto[]>([]);
   let extras = $state<ExifExtras | null>(null);
   let timelineNeighbors = $state<TimelineNeighbors | null>(null);
@@ -310,11 +314,20 @@
     }
   }
 
+  function refreshPeople(photoId = id, seq = loadSeq) {
+    void call<PersonDto[]>("photos_people_in_photo", { photo_id: photoId })
+      .then((nextPeople) => {
+        if (mounted && seq === loadSeq) people = nextPeople;
+      })
+      .catch(() => {});
+  }
+
   async function load() {
     const seq = ++loadSeq;
     const photoId = id;
     error = null;
     people = [];
+    faceEdit = false;
     albums = [];
     extras = null;
     stack = null;
@@ -341,11 +354,7 @@
       if (!mounted || seq !== loadSeq) return;
       photo = p;
       imageUrl = url;
-      void call<PersonDto[]>("photos_people_in_photo", { photo_id: photoId })
-        .then((nextPeople) => {
-          if (mounted && seq === loadSeq) people = nextPeople;
-        })
-        .catch(() => {});
+      refreshPeople(photoId, seq);
       void call<AlbumDto[]>("photos_albums_for_photo", { photo_id: photoId })
         .then((nextAlbums) => {
           if (mounted && seq === loadSeq) albums = nextAlbums;
@@ -633,6 +642,8 @@
     // A slideshow or dialog on top owns the keyboard.
     if (slideshow.active || isTypingTarget(e.target) || modalOpen()) return;
     if (e.target instanceof HTMLVideoElement) return;
+    // The face editor owns the keyboard while it is open.
+    if (faceEdit) return;
     switch (e.key) {
       case "Escape":
         e.preventDefault();
@@ -642,6 +653,9 @@
         break;
       case "ArrowLeft":  e.preventDefault(); e.stopPropagation(); gotoId(effectivePrevId); break;
       case "ArrowRight": e.preventDefault(); e.stopPropagation(); gotoId(effectiveNextId); break;
+      case "p": case "P":
+        if (!isVideo && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopPropagation(); faceEdit = true; }
+        break;
       case "i": case "I":
         if (!e.metaKey && !e.ctrlKey) { metaOpen = !metaOpen; e.preventDefault(); e.stopPropagation(); }
         break;
@@ -891,6 +905,11 @@
           <Trash2 size={16} strokeWidth={1.75} />
         </button>
         <span class="sep"></span>
+        {#if !isVideo}
+          <button class="tool" class:on={faceEdit} aria-pressed={faceEdit} onclick={() => (faceEdit = !faceEdit)} title="People in this photo (P)" aria-label="People in this photo">
+            <ScanFace size={16} strokeWidth={1.75} />
+          </button>
+        {/if}
         <button class="tool" class:on={metaOpen} aria-pressed={metaOpen} onclick={() => (metaOpen = !metaOpen)} title="Info (I)" aria-label="Info">
           <Info size={16} strokeWidth={1.75} />
         </button>
@@ -960,6 +979,15 @@
         </div>
       {/if}
 
+      {#if faceEdit && photo && imageUrl && !isVideo}
+        <PhotoFaces
+          photoId={photo.id}
+          src={imageUrl}
+          onchange={() => refreshPeople()}
+          ondone={() => (faceEdit = false)}
+        />
+      {/if}
+
       <!-- Filename -->
       {#if photo}
         <div class="filename mono" title={photo.file_path}>{photo.file_name}</div>
@@ -979,7 +1007,14 @@
 
         {#if people.length > 0}
           <hr class="hairline" />
-          <h3 class="section">People</h3>
+          <div class="section-row">
+            <h3 class="section">People</h3>
+            {#if !isVideo}
+              <button class="section-action" onclick={() => (faceEdit = !faceEdit)}>
+                {faceEdit ? "Done" : "Edit"}
+              </button>
+            {/if}
+          </div>
           <ul class="chips">
             {#each people as person (person.id)}
               <li>
@@ -1430,6 +1465,21 @@
     margin: 0;
   }
   .hairline { margin: var(--s-2) 0; }
+  .section-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .section-action {
+    padding: 0;
+    background: none;
+    border: none;
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition: color var(--t-fast) var(--ease);
+  }
+  .section-action:hover { color: var(--accent); }
 
   .chips {
     list-style: none;

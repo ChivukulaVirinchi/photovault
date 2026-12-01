@@ -237,13 +237,19 @@ jobs:
           files: Smriti-*.zip
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-      - name: Attach stable, human-readable installer names
+      # Renames Tauri's versioned installers (Smriti_0.6.0_x64-setup.exe, ...)
+      # to stable names and removes the originals, so each installer is on the
+      # release once. The in-app updater and the website match either naming.
+      - name: Give installers stable, human-readable names
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir native-assets stable-assets
-          gh release download "${GITHUB_REF_NAME}" --dir native-assets
+          gh release download "${GITHUB_REF_NAME}" --dir native-assets \
+            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' \
+            --pattern '*.deb' --pattern '*.AppImage' --pattern '*.rpm'
+          native=()
 
           copy_one() {
             local target="$1" pattern="$2"
@@ -253,6 +259,7 @@ jobs:
               exit 1
             fi
             cp "${matches[0]}" "stable-assets/$target"
+            native+=("$(basename "${matches[0]}")")
           }
 
           copy_one Smriti-Windows-Setup.exe '*_x64-setup.exe'
@@ -262,6 +269,9 @@ jobs:
           copy_one Smriti-Linux-x64.AppImage '*_amd64.AppImage'
           copy_one Smriti-Linux-x64.rpm '*-1.x86_64.rpm'
           gh release upload "${GITHUB_REF_NAME}" stable-assets/* --clobber
+          for name in "${native[@]}"; do
+            gh release delete-asset "${GITHUB_REF_NAME}" "$name" --yes
+          done
       - name: Attach release checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

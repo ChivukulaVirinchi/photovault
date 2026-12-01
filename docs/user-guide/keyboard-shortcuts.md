@@ -36,6 +36,7 @@ this list.
 | <kbd>←</kbd> · <kbd>→</kbd> | Previous · next photo |
 | <kbd>Esc</kbd> | Back to gallery |
 | <kbd>I</kbd> | Toggle the info panel |
+| <kbd>P</kbd> | People in the photo: fix who a face is, or add a missed face |
 | <kbd>+</kbd> · <kbd>−</kbd> | Zoom in · out |
 | <kbd>0</kbd> | Fit to screen |
 | <kbd>1</kbd> | Actual size (1:1 pixel) |

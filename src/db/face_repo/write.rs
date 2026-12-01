@@ -68,6 +68,33 @@ impl<'a> FaceRepo<'a> {
         tx.commit()
     }
 
+    /// Delete a face and everything recorded about it (a hand-added face
+    /// being taken back). Its person's count and gallery follow.
+    pub fn delete_face(&self, face_id: i64) -> SqliteResult<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let cluster_id: Option<i64> = tx
+            .query_row(
+                "SELECT cluster_id FROM faces WHERE id = ?1",
+                params![face_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        for sql in [
+            "DELETE FROM person_gallery_embeddings WHERE face_id = ?1",
+            "DELETE FROM face_negatives WHERE face_id = ?1",
+            "DELETE FROM face_review_queue WHERE face_id = ?1",
+            "DELETE FROM faces WHERE id = ?1",
+        ] {
+            tx.execute(sql, params![face_id])?;
+        }
+        if let Some(cluster_id) = cluster_id {
+            Self::refresh_cluster_stats_tx(&tx, cluster_id)?;
+            Self::refresh_gallery_tx(&tx, cluster_id)?;
+        }
+        tx.commit()
+    }
+
     /// Take a face out of review without deciding about it ("not sure").
     /// It keeps its person; review just stops asking.
     pub fn skip_review_face(&self, face_id: i64) -> SqliteResult<()> {
@@ -289,6 +316,22 @@ impl<'a> FaceRepo<'a> {
         Ok(map)
     }
 
+    /// The user just put this face with this person, so an earlier "not
+    /// this person" about the pair is out of date: the latest choice wins.
+    /// Left in place, clustering and "Find more like this" would keep
+    /// working against the correction.
+    fn clear_negative_tx(
+        tx: &rusqlite::Transaction<'_>,
+        face_id: i64,
+        cluster_id: i64,
+    ) -> SqliteResult<()> {
+        tx.execute(
+            "DELETE FROM face_negatives WHERE face_id = ?1 AND not_cluster_id = ?2",
+            params![face_id, cluster_id],
+        )?;
+        Ok(())
+    }
+
     /// Confirm a face: set user_confirmed=1. Add to gallery if not already.
     pub fn confirm_face(&self, face_id: i64) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -303,6 +346,7 @@ impl<'a> FaceRepo<'a> {
             params![face_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        Self::clear_negative_tx(&tx, face_id, cluster_id)?;
 
         tx.execute(
             r#"
@@ -366,6 +410,7 @@ impl<'a> FaceRepo<'a> {
             "UPDATE faces SET cluster_id = ?1, user_confirmed = 1 WHERE id = ?2",
             params![new_cluster_id, face_id],
         )?;
+        Self::clear_negative_tx(&tx, face_id, new_cluster_id)?;
 
         let embedding_bytes: Vec<u8> = tx.query_row(
             "SELECT embedding FROM faces WHERE id = ?1",
@@ -429,6 +474,7 @@ impl<'a> FaceRepo<'a> {
             "UPDATE faces SET cluster_id = ?1, user_confirmed = 1 WHERE id = ?2",
             params![cluster_id, face_id],
         )?;
+        Self::clear_negative_tx(&tx, face_id, cluster_id)?;
 
         let embedding_bytes: Vec<u8> = tx.query_row(
             "SELECT embedding FROM faces WHERE id = ?1",

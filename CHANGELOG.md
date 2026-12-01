@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them where food is in the picture. Typing `@` lists your people; an
   unknown name says so instead of finding nothing silently. (#35)
 - Recent searches appear when the search box is empty. (#38)
+- People in a photo: press P (or the face button) in the viewer to see who
+  every face is, fix any of them at any time, or drag across a face Smriti
+  missed to add it. Smriti looks again in just that spot, so an added face
+  counts in search and on its person's page like any other. (#34, #37)
+- "Same person?" in People: when two people look alike and are never in
+  the same photo, Smriti asks instead of guessing. Same person (with
+  Undo), Not now, or Different people, which it then never asks or merges
+  again. (#36)
 - Smriti installed with Nix says to update through Nix instead of trying
   to replace itself.
 
@@ -46,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- Putting a face with someone after once saying "not them" now sticks:
+  the old "not them" no longer keeps clustering and "Find more like this"
+  working against the correction.
+- Releases attach each installer once, under its readable name.
 - Moving a face to someone else no longer leaves it counted, or in the
   gallery, of the person it left.
 - Updated the database library (rusqlite 0.43, SQLite 3.54) and other

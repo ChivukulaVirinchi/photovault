@@ -141,10 +141,11 @@ The `v*` tag triggers `.github/workflows/release.yml`, which:
   (`.dmg`) via the Tauri bundler.
 - Builds the optional `Smriti-Assets.zip` (face models + GeoNames +
   ORT).
-- Adds stable consumer download names (`Smriti-Windows-Setup.exe`,
-  `Smriti-macOS-Apple-Silicon.dmg`, `Smriti-Ubuntu-Debian-x64.deb`)
-  plus advanced MSI, AppImage, and RPM aliases. The website resolves these
-  directly so visitors do not need to understand release filenames.
+- Renames every installer to a stable download name
+  (`Smriti-Windows-Setup.exe`, `Smriti-macOS-Apple-Silicon.dmg`,
+  `Smriti-Ubuntu-Debian-x64.deb`, plus the MSI, AppImage and RPM) and
+  removes Tauri's versioned originals, so each installer is attached once.
+  The website and the in-app updater match these names.
 - Drafts a GitHub release with all artifacts attached.
 
 ### 5. Post-tag steps

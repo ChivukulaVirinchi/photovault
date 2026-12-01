@@ -11,6 +11,7 @@
   import { thumbUrl } from "../lib/thumbnail";
   import PageHeader from "../lib/components/PageHeader.svelte";
   import AssetSetup from "../lib/components/AssetSetup.svelte";
+  import SamePersonCard from "../lib/components/SamePersonCard.svelte";
   import { assetSetup } from "../lib/stores/assetSetup.svelte";
   import type { PersonDto } from "../lib/api/types";
 
@@ -417,6 +418,9 @@
       <p class="working">Looking through your photos. Faces will appear here as they're found — feel free to navigate away.</p>
     </div>
   {:else}
+    {#if !running}
+      <SamePersonCard onchange={() => load(true)} />
+    {/if}
     {#if mainClusters.length > 0}
       <div class="grid">
         {#each mainClusters as c (c.id)}

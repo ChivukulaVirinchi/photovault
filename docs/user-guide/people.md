@@ -41,6 +41,25 @@ remaining orphans against existing galleries with looser thresholds.
   person across several clusters).
 - **Review ambiguous matches** — the review deck walks you through
   faces the system wasn't sure about, one at a time.
+- **Answer "Same person?"** — when two people look alike and never appear
+  in the same photo, People asks. *Same person* joins them (with Undo),
+  *Not now* asks again in 30 days, *Different people* never asks again
+  and keeps clustering from joining them.
+
+## Faces in a photo
+
+Press <kbd>P</kbd> in the photo viewer (or the face button in its
+toolbar, or *Edit* next to People in the info panel). Every face gets a
+frame with its name.
+
+- **Click a face** to confirm it, say who it really is, say it is not
+  that person, or mark it as not a face. Each can be undone. This works
+  any time, not only while reviewing.
+- **Drag across a face Smriti missed** to add it. Smriti looks again in
+  just that area, finds the face and reads it like any other, so it counts
+  for its person in search and on their page. Pick who it is, or leave it
+  unnamed and Smriti will group it with similar faces. If no face can be
+  found there, nothing is added.
 
 ## Tuning
 
