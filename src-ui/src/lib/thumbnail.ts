@@ -16,10 +16,26 @@ export function libraryAssetUrl(driveRoot: string | null, path: string | null): 
   if (!path) return null;
   if (!isSafeRelativeThumbPath(path)) return null;
   if (!driveRoot) return null;
+  const local = localCaches.get(driveRoot);
+  if (local && MOVABLE.some((prefix) => path.startsWith(prefix))) {
+    const sep = local.endsWith("/") || local.endsWith("\\") ? "" : "/";
+    return convertFileSrc(`${local}${sep}${path.slice(".photovault/".length)}`);
+  }
   // Forward-slash join works on both platforms when paths use absolute
   // styles. driveRoot is already in the host's native form.
   const sep = driveRoot.endsWith("/") || driveRoot.endsWith("\\") ? "" : "/";
   return convertFileSrc(`${driveRoot}${sep}${path}`);
+}
+
+/// Caches this computer may keep outside the library (see Settings).
+const MOVABLE = [".photovault/thumbnails/", ".photovault/faces/"];
+const localCaches = new Map<string, string>();
+
+/// Where this computer keeps a library's thumbnails and face crops, or
+/// `null` when they are inside the library.
+export function setLocalCacheRoot(driveRoot: string, root: string | null | undefined) {
+  if (root) localCaches.set(driveRoot, root);
+  else localCaches.delete(driveRoot);
 }
 
 function isSafeRelativeThumbPath(path: string): boolean {

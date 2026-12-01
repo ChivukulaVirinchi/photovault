@@ -18,6 +18,13 @@ Changes are persisted locally in user config storage.
   Off by default because hidden folders often contain metadata, not
   photos.
 - **Date format** — how dates render in day headers and insights.
+- **Thumbnails** (Library) — where thumbnails and face crops are kept.
+  Inside the library by default, so they travel with it. For a library on
+  an external or slow drive, *Keep on this computer* copies them to this
+  computer's own disk (or a folder you choose) and browsing gets much
+  faster. Your photos and the library's database stay on the drive, and
+  the library keeps its own copy, so another computer still shows
+  everything. *Keep in the library* moves them back.
 
 ## Assets
 

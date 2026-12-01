@@ -19,6 +19,8 @@ export interface DriveDto {
 
 export interface LibraryHandleDto {
   drive_root: string;
+  /// Where this computer keeps the library's thumbnails and face crops.
+  cache_root?: string | null;
   photo_count: number;
   read_only: boolean;
   schema_too_new: SchemaTooNewInfo | null;
@@ -35,6 +37,8 @@ export interface LibraryOpenResult {
   /// opened — the index was created for another drive.
   catalog_mismatch: string | null;
   library_session_id: number;
+  /// Where this computer keeps the library's thumbnails and face crops.
+  cache_root?: string | null;
 }
 
 export interface SchemaTooNewInfo {

@@ -101,7 +101,7 @@ async fn load_clusters_with_thumbnail_paths(
         clusters.retain(|c| c.id == id);
     }
 
-    let faces_dir = drive_root.join(".photovault").join("faces");
+    let faces_dir = smriti::services::cache_location::faces_dir(&drive_root);
     let face_path = |face_id: i64| format!(".photovault/faces/{face_id}.jpg");
     let (mut clusters, missing) = {
         let faces_dir = faces_dir.clone();
@@ -1697,7 +1697,7 @@ pub async fn people_reset_all(state: State<'_, AppState>) -> CommandResult<Peopl
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         (
             lib.db.clone(),
-            lib.drive_root.join(".photovault").join("faces"),
+            smriti::services::cache_location::faces_dir(&lib.drive_root),
         )
     };
 

@@ -80,6 +80,23 @@ export const library = {
   /// job in the global indicator.
   regenerateThumbnails: () =>
     call<JobIdDto>("library_regenerate_thumbnails"),
+  /// Where this library's thumbnails and face crops are kept.
+  cacheLocation: () => call<CacheLocationDto>("library_cache_location"),
+  /// Move them to this computer (optionally into `folder`) or back into the
+  /// library. Copies in the background, then switches.
+  setCacheLocation: (onThisComputer: boolean, folder?: string) =>
+    call<JobIdDto>("library_cache_location_set", {
+      on_this_computer: onThisComputer,
+      folder: folder ?? null,
+    }),
   importGoogleTakeout: (archivePaths: string[]) =>
     call<JobIdDto>("takeout_start_import", { archive_paths: archivePaths }),
 };
+
+/// Where a library's thumbnails and face crops are kept.
+export interface CacheLocationDto {
+  on_this_computer: boolean;
+  folder: string | null;
+  default_folder: string | null;
+  library_on_removable_drive: boolean;
+}

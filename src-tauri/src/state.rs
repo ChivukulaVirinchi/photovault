@@ -324,6 +324,8 @@ pub enum JobKind {
     AlbumSuggestions,
     AlbumExport,
     GoogleTakeoutImport,
+    /// Moving thumbnails and face crops to or from this computer.
+    CacheMove,
 }
 
 impl JobKind {

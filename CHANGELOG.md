@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every face is, fix any of them at any time, or drag across a face Smriti
   missed to add it. Smriti looks again in just that spot, so an added face
   counts in search and on its person's page like any other. (#34, #37)
+- Thumbnails on this computer: a library on an external drive can keep its
+  thumbnails and face crops on this computer's own disk, for much faster
+  scrolling. Settings > Library > Thumbnails, with a folder of your
+  choosing if you like. Photos and their details stay on the drive, and
+  the library keeps its own copy, so other computers still show it. (#41)
 - "Same person?" in People: when two people look alike and are never in
   the same photo, Smriti asks instead of guessing. Same person (with
   Undo), Not now, or Different people, which it then never asks or merges

@@ -1,5 +1,6 @@
 import { library } from "../api/library";
 import { resetThumbnailRequests } from "../thumbnailRequest";
+import { setLocalCacheRoot } from "../thumbnail";
 import { settings } from "../api/all";
 import { commandErrorMessage } from "../api";
 import { toasts } from "./toast.svelte";
@@ -46,6 +47,7 @@ class LibraryStore {
     const cur: LibraryHandleDto | null = await library.current();
     if (seq !== this.seq) return;
     this.session = cur?.library_session_id ?? 0;
+    if (cur) setLocalCacheRoot(cur.drive_root, cur.cache_root);
     this.isOpen = cur !== null && !cur.read_only;
     this.driveRoot = cur?.drive_root ?? null;
     this.photoCount = cur?.photo_count ?? 0;
@@ -103,6 +105,7 @@ class LibraryStore {
       const r = await library.open(drivePath);
       if (seq !== this.seq) return;
       resetThumbnailRequests();
+      setLocalCacheRoot(r.drive_root, r.cache_root);
       this.session = r.library_session_id;
       this.isOpen = !r.read_only;
       this.driveRoot = r.drive_root;

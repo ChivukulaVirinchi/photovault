@@ -330,7 +330,7 @@ impl<'a> FaceRepo<'a> {
         clusters: &mut [FaceClusterRecord],
         drive_path: &std::path::Path,
     ) -> SqliteResult<()> {
-        let faces_dir = drive_path.join(".photovault").join("faces");
+        let faces_dir = crate::services::cache_location::faces_dir(drive_path);
         for cluster in clusters.iter_mut() {
             cluster.face_thumbnail_path = None;
 

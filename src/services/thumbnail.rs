@@ -301,11 +301,10 @@ impl Drop for GenerationGuard {
 
 /// Thumbnail service with LRU cache management
 pub struct ThumbnailService {
-    /// Root path of the drive
-    _drive_root: PathBuf,
-
-    /// Thumbnail cache directory
-    cache_dir: PathBuf,
+    /// Root path of the drive. The cache folder is looked up from it each
+    /// time (see `cache_location`), so moving the caches to or from this
+    /// computer takes effect without reopening the library.
+    drive_root: PathBuf,
 
     /// In-memory cache of thumbnail paths. Switched from
     /// `HashMap + last_accessed Instant` to `LruCache` so eviction is
@@ -337,7 +336,7 @@ impl ThumbnailService {
     /// Create a new thumbnail service for a drive
     pub fn new<P: AsRef<Path>>(drive_root: P, max_cache_gb: f64) -> std::io::Result<Self> {
         let drive_root = drive_root.as_ref().to_path_buf();
-        let cache_dir = drive_root.join(".photovault").join("thumbnails");
+        let cache_dir = crate::services::cache_location::thumbnails_dir(&drive_root);
 
         // Create cache directories for each size
         for size in [
@@ -355,8 +354,7 @@ impl ThumbnailService {
             .expect("CACHE_ENTRY_CAPACITY is a non-zero compile-time constant");
 
         Ok(Self {
-            _drive_root: drive_root,
-            cache_dir,
+            drive_root,
             cache: Arc::new(RwLock::new(LruCache::new(capacity))),
             max_cache_bytes,
             current_cache_bytes: Arc::new(RwLock::new(0)),
@@ -781,13 +779,25 @@ impl ThumbnailService {
         img.resize(new_width, new_height, filter)
     }
 
+    /// The thumbnail cache folder: in the library, or on this computer.
+    fn cache_dir(&self) -> PathBuf {
+        crate::services::cache_location::thumbnails_dir(&self.drive_root)
+    }
+
+    /// Forget remembered thumbnail locations, after the cache folder moved.
+    pub fn forget_cached_paths(&self) {
+        if let Ok(mut cache) = self.cache.write() {
+            cache.clear();
+        }
+    }
+
     /// Get the path where a thumbnail should be stored.
     /// Includes a version segment so quality upgrades trigger regeneration.
     fn thumbnail_path(&self, file_hash: &str, size: ThumbnailSize) -> PathBuf {
         // Use first 2 chars of hash as subdirectory (like git)
         let subdir = &file_hash[..2.min(file_hash.len())];
 
-        self.cache_dir
+        self.cache_dir()
             .join(size.dir_name())
             .join("v2")
             .join(subdir)
@@ -843,7 +853,7 @@ impl ThumbnailService {
             ThumbnailSize::Large,
             ThumbnailSize::Original,
         ] {
-            for entry in walkdir::WalkDir::new(self.cache_dir.join(size.dir_name()).join("v2"))
+            for entry in walkdir::WalkDir::new(self.cache_dir().join(size.dir_name()).join("v2"))
                 .follow_links(false)
                 .follow_root_links(false)
                 .into_iter()
@@ -930,7 +940,7 @@ impl ThumbnailService {
             ThumbnailSize::Large,
             ThumbnailSize::Original,
         ] {
-            let size_dir = self.cache_dir.join(size.dir_name()).join("v2");
+            let size_dir = self.cache_dir().join(size.dir_name()).join("v2");
 
             if !size_dir.exists() {
                 continue;
@@ -1003,7 +1013,7 @@ mod tests {
     fn inventory_evicts_untracked_files_and_restarts_with_exact_accounting() {
         let dir = tempfile::tempdir().unwrap();
         let mut service = ThumbnailService::new(dir.path(), 1.0).unwrap();
-        let folder = service.cache_dir.join("small/v2/ab");
+        let folder = service.cache_dir().join("small/v2/ab");
         std::fs::create_dir_all(&folder).unwrap();
         for i in 0..CACHE_ENTRY_CAPACITY + 5 {
             std::fs::write(folder.join(format!("ab{i:08x}.jpg")), [1u8]).unwrap();

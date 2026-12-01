@@ -105,6 +105,11 @@ pub struct AppConfig {
     #[serde(default)]
     pub face_gpu_bridge_enabled: bool,
 
+    /// Libraries whose thumbnails and face crops this computer keeps on its
+    /// own disk: library id -> folder. See `services::cache_location`.
+    #[serde(default)]
+    pub local_caches: std::collections::HashMap<String, std::path::PathBuf>,
+
     /// Version of config migrations applied. Bumped each time a default
     /// changes and existing installs need a one-time pick-up.
     #[serde(default)]
@@ -243,6 +248,7 @@ impl Default for AppConfig {
             date_logic_version: 0,
             geonames_warning_seen: false,
             thumbnail_cache_gb: default_thumbnail_cache_gb(),
+            local_caches: Default::default(),
             config_version: 4,
             face_embedder_model: default_face_embedder_model(),
             assistant_enabled: false,

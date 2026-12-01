@@ -40,7 +40,7 @@ pub async fn insights_compute(
         // Resolve face crop relative paths for top_people. The crop file
         // is at `<drive>/.photovault/faces/<face_id>.jpg`; we emit the
         // relative form so thumbUrl prepends drive_root.
-        let faces_dir = drive_root.join(".photovault").join("faces");
+        let faces_dir = smriti::services::cache_location::faces_dir(&drive_root);
         for stat in data.top_people.iter_mut() {
             if let Some(face_id) = stat.face_id {
                 let abs = faces_dir.join(format!("{}.jpg", face_id));

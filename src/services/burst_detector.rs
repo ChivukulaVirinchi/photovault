@@ -333,8 +333,7 @@ impl BurstDetector {
             let subdir = &photo.file_hash[..2.min(photo.file_hash.len())];
             for size in ["medium", "small", "large"] {
                 candidates.push(
-                    root.join(".photovault")
-                        .join("thumbnails")
+                    crate::services::cache_location::thumbnails_dir(root)
                         .join(size)
                         .join("v2")
                         .join(subdir)

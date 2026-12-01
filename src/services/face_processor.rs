@@ -252,7 +252,7 @@ impl FaceProcessor {
         }
 
         // Create faces directory
-        let faces_dir = drive_path.join(".photovault").join("faces");
+        let faces_dir = Self::faces_dir(drive_path);
         if let Err(e) = std::fs::create_dir_all(&faces_dir) {
             tracing::warn!("Failed to create faces directory: {}", e);
         }
@@ -426,9 +426,7 @@ impl FaceProcessor {
                             };
                         }
                     };
-                    let large_thumb = drive_path_arc
-                        .join(".photovault")
-                        .join("thumbnails")
+                    let large_thumb = crate::services::cache_location::thumbnails_dir(&drive_path_arc)
                         .join("large")
                         .join("v2")
                         .join(&file_hash[..2.min(file_hash.len())])

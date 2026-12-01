@@ -570,7 +570,7 @@ impl FaceProcessor {
 
     /// Get the face crops directory for a drive.
     pub fn faces_dir(drive_path: &Path) -> PathBuf {
-        drive_path.join(".photovault").join("faces")
+        crate::services::cache_location::faces_dir(drive_path)
     }
 
     /// Streaming Stage A — run *only* the gallery-match leg of the

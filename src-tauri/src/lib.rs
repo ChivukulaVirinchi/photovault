@@ -140,6 +140,8 @@ pub fn run() {
             commands::search::search_recent,
             commands::search::search_recent_clear,
             commands::search::search_pin,
+            commands::cache_location::library_cache_location,
+            commands::cache_location::library_cache_location_set,
             // semantic search
             commands::semantic::semantic_status,
             commands::semantic::semantic_start_indexing,

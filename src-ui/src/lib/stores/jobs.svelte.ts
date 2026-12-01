@@ -46,7 +46,8 @@ export type JobKind =
   | "geocoding"
   | "albumSuggestions"
   | "albumExport"
-  | "takeout";
+  | "takeout"
+  | "cacheMove";
 
 const LIBRARY_SCOPED_KINDS = new Set<JobKind>([
   "scan",
@@ -59,6 +60,7 @@ const LIBRARY_SCOPED_KINDS = new Set<JobKind>([
   "albumSuggestions",
   "albumExport",
   "takeout",
+  "cacheMove",
 ]);
 
 const KIND_TITLE: Record<JobKind, string> = {
@@ -74,6 +76,7 @@ const KIND_TITLE: Record<JobKind, string> = {
   albumSuggestions: "Looking for trips",
   albumExport:      "Exporting album",
   takeout:          "Importing Google Photos",
+  cacheMove:        "Moving thumbnails",
 };
 
 type WireJobEvent = {
@@ -265,6 +268,8 @@ class JobsStore {
       ["album_export:complete", "albumExport", true ],
       ["takeout:progress", "takeout", false],
       ["takeout:complete", "takeout", true],
+      ["cache_move:progress", "cacheMove", false],
+      ["cache_move:complete", "cacheMove", true],
     ];
     const results = await Promise.allSettled(
       subs.map(([ev, kind, done]) => listen<Wire>(ev, handle(kind, done))),

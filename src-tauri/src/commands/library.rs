@@ -62,7 +62,11 @@ pub async fn library_current(
     .map_err(|e| CommandError::Internal {
         message: format!("library current worker failed: {e}"),
     })??;
+    let cache_root =
+        smriti::services::cache_location::local_base(std::path::Path::new(&drive_root))
+            .map(|p| p.display().to_string());
     Ok(Some(LibraryHandleDto {
+        cache_root,
         drive_root,
         photo_count,
         read_only: false,
@@ -73,6 +77,7 @@ pub async fn library_current(
 
 fn unsupported_library_dto(lib: &UnsupportedLibrary) -> LibraryHandleDto {
     LibraryHandleDto {
+        cache_root: None,
         drive_root: lib.drive_root.display().to_string(),
         photo_count: 0,
         read_only: true,
@@ -264,6 +269,9 @@ pub struct LibraryOpenResult {
     /// opened — the index was created for another drive.
     pub catalog_mismatch: Option<String>,
     pub library_session_id: u64,
+    /// Where this computer keeps the library's thumbnails and face crops,
+    /// when not inside the library.
+    pub cache_root: Option<String>,
 }
 
 #[tauri::command]
@@ -319,11 +327,16 @@ pub async fn library_open(
                 }),
                 catalog_mismatch: None,
                 library_session_id: 0,
+                cache_root: None,
             });
         }
         Err(err) => return Err(err),
     };
 
+    // Before the thumbnail service starts: it writes where this computer
+    // keeps the library's caches.
+    let cache_root = super::cache_location::apply_on_open(&app, &drive_root, &database.conn)
+        .map(|p| p.display().to_string());
     let mut open_library =
         OpenLibrary::new(drive_root.clone(), database).map_err(|e| CommandError::Io {
             message: e.to_string(),
@@ -393,6 +406,7 @@ pub async fn library_open(
         read_only: false,
         schema_too_new: None,
         catalog_mismatch,
+        cache_root,
         library_session_id: state
             .active_session
             .load(std::sync::atomic::Ordering::Acquire),
@@ -754,6 +768,9 @@ pub async fn library_close(state: State<'_, AppState>) -> CommandResult<()> {
         let mut guard = state.library.write().await;
         guard.take()
     };
+    if let Some(lib) = &lib {
+        smriti::services::cache_location::place(&lib.drive_root, None);
+    }
     if let Some(lib) = lib {
         // Flush WAL into the main DB file before the last reference drops, so
         // a catalog copied (or drive yanked) right after close cannot lose
@@ -2024,7 +2041,8 @@ async fn run_post_scan_detection(
                 ..Default::default()
             };
             let detector = smriti::services::burst_detector::BurstDetector::new(burst_cfg);
-            let thumbs_root = drive_for_bursts.join(".photovault/thumbnails/small/v2");
+            let thumbs_root = smriti::services::cache_location::thumbnails_dir(&drive_for_bursts)
+                .join("small/v2");
             let groups =
                 match detector.find_bursts(&conn, Some(&drive_for_bursts), Some(&thumbs_root)) {
                     Ok(groups) => groups,

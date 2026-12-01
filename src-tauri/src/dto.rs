@@ -1032,6 +1032,10 @@ impl From<DriveInfo> for DriveDto {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct LibraryHandleDto {
     pub drive_root: String,
+    /// Where this computer keeps the library's thumbnails and face crops,
+    /// when not inside the library.
+    #[serde(default)]
+    pub cache_root: Option<String>,
     pub photo_count: i64,
     pub read_only: bool,
     pub schema_too_new: Option<SchemaTooNewDto>,

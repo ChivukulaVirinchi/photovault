@@ -71,3 +71,23 @@ describe("libraryAssetUrl", () => {
     expect(libraryAssetUrl("/drive", "C:\\outside.jpg")).toBeNull();
   });
 });
+
+describe("thumbnails kept on this computer", () => {
+  it("loads thumbnails and face crops from there, everything else from the library", async () => {
+    const { setLocalCacheRoot } = await import("./thumbnail");
+    setLocalCacheRoot("E:\Photos", "C:\cache\lib1");
+    expect(thumbUrl("E:\Photos", ".photovault/thumbnails/small/v2/ab/x.jpg")).toBe(
+      "mock://C:\cache\lib1/thumbnails/small/v2/ab/x.jpg",
+    );
+    expect(thumbUrl("E:\Photos", ".photovault/faces/7.jpg")).toBe(
+      "mock://C:\cache\lib1/faces/7.jpg",
+    );
+    expect(libraryAssetUrl("E:\Photos", "2019/goa.jpg")).toBe("mock://E:\Photos/2019/goa.jpg");
+    // Another library, or after moving back, uses the library again.
+    expect(thumbUrl("F:\Other", ".photovault/faces/7.jpg")).toBe("mock://F:\Other/.photovault/faces/7.jpg");
+    setLocalCacheRoot("E:\Photos", null);
+    expect(thumbUrl("E:\Photos", ".photovault/faces/7.jpg")).toBe(
+      "mock://E:\Photos/.photovault/faces/7.jpg",
+    );
+  });
+});

@@ -45,7 +45,8 @@ pub fn safe_join_relative(root: &Path, stored_relative: &str) -> Result<PathBuf,
     if clean.as_os_str().is_empty() {
         return Err("path is empty".to_string());
     }
-    Ok(root.join(clean))
+    // Thumbnails and face crops may live on this computer instead.
+    Ok(crate::services::cache_location::resolve(root, &clean))
 }
 
 /// Resolve an existing DB-stored path and prove it still lives under
@@ -55,13 +56,16 @@ pub fn safe_existing_path_under_root(
     stored_relative: &str,
 ) -> Result<PathBuf, String> {
     let joined = safe_join_relative(root, stored_relative)?;
+    // This computer's copy of the library's caches counts as inside it.
+    let local =
+        crate::services::cache_location::local_base(root).and_then(|base| base.canonicalize().ok());
     let root = root
         .canonicalize()
         .map_err(|e| format!("failed to canonicalize root: {e}"))?;
     let resolved = joined
         .canonicalize()
         .map_err(|e| format!("failed to canonicalize path: {e}"))?;
-    if !resolved.starts_with(&root) {
+    if !resolved.starts_with(&root) && !local.is_some_and(|l| resolved.starts_with(l)) {
         return Err("path resolves outside library root".to_string());
     }
     Ok(resolved)

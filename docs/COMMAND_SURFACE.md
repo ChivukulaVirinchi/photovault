@@ -670,6 +670,19 @@ key. The old local parser fallback is disabled for Assistant execution.
 | `search.remember` | `{ q: String }` | `()` |
 | `search.recent` | `{}` | `{ pinned: Vec<String>, recent: Vec<String> }` |
 | `search.pin` | `{ q: String, pinned: bool }` | `()` |
+| `library.cache_location` | `{}` | `{ on_this_computer: bool, folder: Option<String>, default_folder: Option<String>, library_on_removable_drive: bool }` |
+| `library.cache_location_set` | `{ on_this_computer: bool, folder: Option<String> }` | `{ job_id: String }` |
+
+`library.cache_location_set` moves the library's thumbnails and face crops
+(`.photovault/thumbnails`, `.photovault/faces`) to this computer, or back.
+It copies in the background (`cache_move:progress`, `cache_move:complete`)
+and switches only once everything is across; a cancelled or failed copy
+moves nothing. The choice is kept in this computer's settings under the
+library's id (`library_meta` `library.id`), so another computer uses the
+library's own copy. Stored paths never change: the backend resolves them
+(`services::cache_location`) and `library.current` / `library.open` return
+`cache_root` for the frontend. A chosen folder gets a `Smriti cache <id>`
+folder of its own inside it. The database always stays with the photos.
 | `search.recent_clear` | `{}` | `()` |
 
 `search.remember` records a search the user settled on (pressed Enter or

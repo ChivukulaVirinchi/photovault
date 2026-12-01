@@ -3,6 +3,7 @@
 pub mod album_suggestions;
 pub mod assistant;
 pub mod burst_detector;
+pub mod cache_location;
 pub mod camera_names;
 pub mod collage_picks;
 pub mod drive_detector;

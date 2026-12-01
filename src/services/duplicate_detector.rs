@@ -489,9 +489,7 @@ impl DuplicateDetector {
         let subdir = &photo.file_hash[..2.min(photo.file_hash.len())];
         for size in ["small", "medium", "large"] {
             candidates.push((
-                drive_root
-                    .join(".photovault")
-                    .join("thumbnails")
+                crate::services::cache_location::thumbnails_dir(drive_root)
                     .join(size)
                     .join("v2")
                     .join(subdir)

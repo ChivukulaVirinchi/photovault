@@ -255,7 +255,8 @@ pub async fn bursts_run(app: AppHandle, state: State<'_, AppState>) -> CommandRe
         ..Default::default()
     };
     // ThumbnailService v2 layout: <drive>/.photovault/thumbnails/small/v2/<2hash>/<hash>.jpg
-    let thumbs_root = drive_root.join(".photovault/thumbnails/small/v2");
+    let thumbs_root =
+        smriti::services::cache_location::thumbnails_dir(&drive_root).join("small/v2");
 
     tokio::task::spawn_blocking(move || {
         use std::sync::atomic::Ordering;

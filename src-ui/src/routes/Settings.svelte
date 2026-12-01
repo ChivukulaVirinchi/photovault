@@ -5,7 +5,7 @@
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { settingsStore } from "../lib/stores/settings.svelte";
   import { albums, geocoding, health, people, semantic, stacks, systemEx } from "../lib/api/all";
-  import { library } from "../lib/api/library";
+  import { library, type CacheLocationDto } from "../lib/api/library";
   import { libraryStore } from "../lib/stores/library.svelte";
   import { devMode } from "../lib/stores/devMode.svelte";
   import { jobs } from "../lib/stores/jobs.svelte";
@@ -48,6 +48,10 @@
   let semanticSeq = 0;
   let exclusionsSeq = 0;
   let networkDrive = $state<NetworkDriveDto | null>(null);
+  /// Where thumbnails and face crops are kept (#41).
+  let cacheLocation = $state<CacheLocationDto | null>(null);
+  const movingCaches = $derived(jobs.isRunning("cacheMove"));
+  const cacheMoveJob = $derived(jobs.byKind("cacheMove"));
   let networkSwitching = $state(false);
   let networkSeq = 0;
   let bridgeSeq = 0;
@@ -188,6 +192,7 @@
       semanticStatus = null;
       exclusions = null;
       networkDrive = null;
+      cacheLocation = null;
       return;
     }
     // Health checks every thumbnail on disk; only Developer mode shows it.
@@ -195,6 +200,19 @@
     loadSemanticStatus();
     loadExclusions();
     loadNetworkDrive();
+    loadCacheLocation();
+  });
+
+  // A finished move changes where images load from: pick it up everywhere.
+  let settledCacheJobs = new Set<string>();
+  $effect(() => {
+    const job = cacheMoveJob;
+    if (!job || job.status === "running" || settledCacheJobs.has(job.id)) return;
+    settledCacheJobs.add(job.id);
+    if (job.status === "error") toasts.error(job.message ?? "Couldn't move thumbnails.");
+    else toasts.success(job.message ?? "Thumbnails moved.");
+    void libraryStore.refresh().then(() => dataRevision.bump());
+    void loadCacheLocation();
   });
 
   let toastedAssetIds = new Set<string>();
@@ -442,6 +460,33 @@
       if (mounted && seq === exclusionsSeq) exclusions = null;
     } finally {
       if (mounted && seq === exclusionsSeq) exclusionsBusy = false;
+    }
+  }
+
+  async function loadCacheLocation() {
+    try {
+      const next = await library.cacheLocation();
+      if (mounted) cacheLocation = next;
+    } catch {
+      if (mounted) cacheLocation = null;
+    }
+  }
+
+  async function moveCaches(onThisComputer: boolean, pickFolder = false) {
+    if (movingCaches || !hasLibrary) return;
+    let folder: string | undefined;
+    if (pickFolder) {
+      const picked = await openDialog({ directory: true, multiple: false, title: "Keep thumbnails in…" });
+      if (typeof picked !== "string") return;
+      folder = picked;
+    }
+    const root = libraryStore.driveRoot;
+    try {
+      const r = await library.setCacheLocation(onThisComputer, folder);
+      if (!sameLibrary(root)) return;
+      jobs.register(r.job_id, "cacheMove");
+    } catch (e) {
+      toasts.error(commandErrorMessage(e));
     }
   }
 
@@ -817,6 +862,40 @@
             ? "Detected automatically. Smriti works in a way that's safe on network drives."
             : "Turn on if this library is on a NAS or network share that Smriti didn't recognise."}
         </p>
+      {/if}
+      {#if cacheLocation}
+        {@const c = cacheLocation}
+        <div class="subsection">
+          <div class="section-heading-row">
+            <div>
+              <h4 class="subsection-title">Thumbnails</h4>
+              <p class="hint blurb">
+                {#if c.on_this_computer}
+                  Kept on this computer for fast browsing. The library keeps its own copy, so other computers still show it.
+                {:else if c.library_on_removable_drive}
+                  This library is on an external drive. Keeping thumbnails on this computer makes scrolling and opening photos much faster. Your photos and their details stay on the drive.
+                {:else}
+                  Kept inside the library, so they travel with it. If the library is on a slow drive, keep them on this computer instead.
+                {/if}
+              </p>
+            </div>
+            <button
+              class={c.library_on_removable_drive && !c.on_this_computer ? "primary" : "ghost"}
+              onclick={() => moveCaches(!c.on_this_computer)}
+              disabled={movingCaches || !hasLibrary}
+            >
+              {movingCaches ? "Moving…" : c.on_this_computer ? "Keep in the library" : "Keep on this computer"}
+            </button>
+          </div>
+          <p class="hint blurb cache-where">
+            {#if c.on_this_computer}
+              <span class="mono" title={c.folder ?? ""}>{c.folder}</span>
+            {/if}
+            <button class="link" onclick={() => moveCaches(true, true)} disabled={movingCaches || !hasLibrary}>
+              {c.on_this_computer ? "Move to another folder…" : "Choose a folder…"}
+            </button>
+          </p>
+        </div>
       {/if}
       {#if devMode.enabled}
         <label>
@@ -1626,4 +1705,26 @@
   .test-result.ok { color: var(--keep); background: color-mix(in oklab, var(--keep) 10%, transparent); }
   .test-result.fail { color: var(--hot, #d05a4a); background: color-mix(in oklab, var(--hot, #d05a4a) 10%, transparent); }
   .inline-link { color: var(--accent); text-decoration: underline; font-style: normal; }
+  .cache-where {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s-2);
+    margin-top: 2px;
+  }
+  .cache-where .mono {
+    overflow-wrap: anywhere;
+    color: var(--ink-soft);
+  }
+  .link {
+    padding: 0;
+    background: none;
+    border: none;
+    font: inherit;
+    color: var(--ink-muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .link:hover:not(:disabled) { color: var(--accent); }
 </style>
