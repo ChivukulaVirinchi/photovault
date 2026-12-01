@@ -122,7 +122,9 @@ rustPlatform.buildRustPackage {
 
   # wrapGAppsHook3 consumes gappsWrapperArgs; the tauri hook already adds
   # WEBKIT_GST_ALLOWED_URI_PROTOCOLS=asset, its gst plugin, and the NVIDIA fix.
-  postFixup = ''
+  # preFixup, not postFixup: the wrapper is written during fixup itself
+  # (a fixupOutputHook), so arguments added afterwards are silently dropped.
+  preFixup = ''
     gappsWrapperArgs+=(--prefix PATH : ${lib.makeBinPath [ xdg-utils dbus ]})
     # runtime.rs resolves ORT_DYLIB_PATH first, so nixpkgs' ONNX Runtime
     # replaces the prebuilt one from the in-app pack (models stay in-app).
