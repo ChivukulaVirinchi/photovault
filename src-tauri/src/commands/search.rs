@@ -104,12 +104,41 @@ pub async fn search_remember(
 }
 
 /// The latest searches, newest first.
+/// Pinned searches, then the latest others, for an empty search box.
+#[derive(Debug, serde::Serialize)]
+pub struct RecentSearchesDto {
+    pub pinned: Vec<String>,
+    pub recent: Vec<String>,
+}
+
 #[tauri::command]
-pub async fn search_recent(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
+pub async fn search_recent(state: State<'_, AppState>) -> CommandResult<RecentSearchesDto> {
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let db = lib.db.lock().await;
-    Ok(SearchService::recent_queries(&db.conn, 6)?)
+    let pinned = SearchService::pinned_queries(&db.conn)?;
+    let recent = SearchService::recent_queries(&db.conn, 6 + pinned.len())?
+        .into_iter()
+        .filter(|q| !pinned.contains(q))
+        .take(6)
+        .collect();
+    Ok(RecentSearchesDto { pinned, recent })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchPinArgs {
+    pub q: String,
+    pub pinned: bool,
+}
+
+/// Pin a search so it stays at the top of the empty search box, or unpin it.
+#[tauri::command]
+pub async fn search_pin(state: State<'_, AppState>, args: SearchPinArgs) -> CommandResult<()> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    SearchService::set_pinned(&db.conn, &args.q, args.pinned)?;
+    Ok(())
 }
 
 #[tauri::command]

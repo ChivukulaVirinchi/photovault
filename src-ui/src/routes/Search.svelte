@@ -31,6 +31,8 @@
   import { people, search, trash } from "../lib/api/all";
   import { countOf } from "../lib/format";
   import History from "lucide-svelte/icons/history";
+  import Pin from "lucide-svelte/icons/pin";
+  import PinOff from "lucide-svelte/icons/pin-off";
   import type { PersonDto } from "../lib/api/types";
   import { libraryStore } from "../lib/stores/library.svelte";
   import { dataRevision } from "../lib/stores/dataRevision.svelte";
@@ -138,11 +140,12 @@
   type Suggest =
     | { kind: "people"; start: number; end: number; typed: string; matches: PersonDto[] }
     | { kind: "thing" }
-    | { kind: "recent"; items: string[] };
+    | { kind: "recent"; items: Remembered[] };
+  type Remembered = { q: string; pinned: boolean };
   let suggest = $state<Suggest | null>(null);
   let active = $state(0);
   let focused = $state(false);
-  let recent = $state<string[]>([]);
+  let recent = $state<Remembered[]>([]);
   let named: PersonDto[] | null = null;
 
   /// Named people, most photographed first, fetched on the first `@`.
@@ -194,7 +197,11 @@
   async function onFocus() {
     focused = true;
     try {
-      recent = await search.recent();
+      const r = await search.recent();
+      recent = [
+        ...r.pinned.map((q) => ({ q, pinned: true })),
+        ...r.recent.map((q) => ({ q, pinned: false })),
+      ];
     } catch {
       recent = [];
     }
@@ -225,8 +232,24 @@
     try {
       await search.clearRecent();
     } catch {}
-    recent = [];
-    suggest = null;
+    // Pinned searches stay.
+    recent = recent.filter((r) => r.pinned);
+    void updateSuggest();
+  }
+
+  async function togglePin(item: Remembered) {
+    try {
+      await search.pin(item.q, !item.pinned);
+    } catch {
+      return;
+    }
+    const rest = recent.filter((r) => r.q !== item.q);
+    const pinned = rest.filter((r) => r.pinned);
+    const others = rest.filter((r) => !r.pinned);
+    recent = item.pinned
+      ? [...pinned, { q: item.q, pinned: false }, ...others]
+      : [...pinned, { q: item.q, pinned: true }, ...others];
+    void updateSuggest();
   }
 
   /// Keys the open list takes over. True when it handled the key.
@@ -250,7 +273,7 @@
     }
     if (e.key === "Enter" || (e.key === "Tab" && s.kind === "people")) {
       if (s.kind === "people") pickPerson(s.matches[active]);
-      else pickRecent(s.items[active]);
+      else pickRecent(s.items[active].q);
       return true;
     }
     return false;
@@ -685,23 +708,48 @@
         <p class="suggest-hint">Looks for what's in the photo, like <em>#beach</em> or <em>#birthday cake</em>.</p>
       {:else}
         {@const s = suggest}
-        <div class="suggest-head">
-          Recent
-          <button type="button" class="suggest-clear" onmousedown={(e) => { e.preventDefault(); void clearRecent(); }}>Clear</button>
-        </div>
-        {#each s.items as item, i (item)}
-          <button
-            type="button"
-            class="suggest-item"
-            class:active={i === active}
-            role="option"
-            aria-selected={i === active}
-            onmousedown={(e) => { e.preventDefault(); pickRecent(item); }}
-            onmouseenter={() => (active = i)}
-          >
-            <History size={14} strokeWidth={1.75} />
-            <span class="name">{item}</span>
-          </button>
+        {#each s.items as item, i (item.q)}
+          {#if i === 0 && item.pinned}
+            <div class="suggest-head">Pinned</div>
+          {/if}
+          {#if !item.pinned && (i === 0 || s.items[i - 1].pinned)}
+            <div class="suggest-head">
+              Recent
+              <button type="button" class="suggest-clear" onmousedown={(e) => { e.preventDefault(); void clearRecent(); }}>Clear</button>
+            </div>
+          {/if}
+          <div class="suggest-row" class:active={i === active}>
+            <button
+              type="button"
+              class="suggest-item"
+              class:active={i === active}
+              role="option"
+              aria-selected={i === active}
+              onmousedown={(e) => { e.preventDefault(); pickRecent(item.q); }}
+              onmouseenter={() => (active = i)}
+            >
+              {#if item.pinned}
+                <Pin size={14} strokeWidth={1.75} />
+              {:else}
+                <History size={14} strokeWidth={1.75} />
+              {/if}
+              <span class="name">{item.q}</span>
+            </button>
+            <button
+              type="button"
+              class="suggest-pin"
+              title={item.pinned ? "Unpin" : "Pin"}
+              aria-label={item.pinned ? `Unpin ${item.q}` : `Pin ${item.q}`}
+              onmousedown={(e) => { e.preventDefault(); void togglePin(item); }}
+              onmouseenter={() => (active = i)}
+            >
+              {#if item.pinned}
+                <PinOff size={13} strokeWidth={1.75} />
+              {:else}
+                <Pin size={13} strokeWidth={1.75} />
+              {/if}
+            </button>
+          </div>
         {/each}
       {/if}
     </div>
@@ -916,6 +964,28 @@
     transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
   }
   .suggest-item.active { background: var(--bg-card); color: var(--ink); }
+  .suggest-row { position: relative; }
+  .suggest-row .suggest-item { padding-right: 36px; }
+  .suggest-pin {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-faint);
+    opacity: 0;
+    transition: opacity var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  }
+  .suggest-row.active .suggest-pin,
+  .suggest-pin:focus-visible { opacity: 1; }
+  .suggest-pin:hover { color: var(--accent); }
   .suggest-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .suggest-item .name strong { color: var(--ink); font-weight: 600; }
   .suggest-item .meta { color: var(--ink-faint); font-size: var(--t-xs); }

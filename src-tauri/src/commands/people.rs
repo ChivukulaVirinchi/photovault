@@ -1203,6 +1203,111 @@ pub async fn people_face_remove_added(
     Ok(())
 }
 
+// ---------- sharper face crops ----------
+
+#[derive(Debug, Deserialize)]
+pub struct SharpenFacesArgs {
+    pub face_ids: Vec<i64>,
+}
+
+/// Faces being sharpened now, so repeat views don't queue them twice.
+static SHARPENING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Re-save soft (pre-0.6, 80 px) crops among `face_ids` at full size from
+/// the original photos, in the background. Screens showing faces large call
+/// this; the sharper crop shows from the next view. Returns how many were
+/// queued.
+#[tauri::command]
+pub async fn people_sharpen_faces(
+    state: State<'_, AppState>,
+    args: SharpenFacesArgs,
+) -> CommandResult<usize> {
+    use smriti::services::face_processor::{FaceProcessor, SoftCrop};
+
+    let (db, drive_root) = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        (lib.db.clone(), lib.drive_root.clone())
+    };
+    if !smriti::bootstrap::face_processing_assets_available() {
+        return Ok(0);
+    }
+    let ids: Vec<i64> = args.face_ids.into_iter().take(200).collect();
+    let soft = {
+        let drive_root = drive_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            ids.into_iter()
+                .filter(|&id| FaceProcessor::crop_is_soft(&drive_root, id))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| CommandError::Internal {
+            message: e.to_string(),
+        })?
+    };
+    let soft: Vec<i64> = {
+        let mut busy = SHARPENING.lock().unwrap_or_else(|e| e.into_inner());
+        soft.into_iter().filter(|id| busy.insert(*id)).collect()
+    };
+    if soft.is_empty() {
+        return Ok(0);
+    }
+
+    // Group by photo so each original is decoded once.
+    let mut by_photo: std::collections::BTreeMap<i64, (String, i32, Vec<SoftCrop>)> =
+        std::collections::BTreeMap::new();
+    {
+        let db = db.lock().await;
+        let mut stmt = db.conn.prepare(
+            "SELECT f.photo_id, p.file_path, COALESCE(p.orientation, 1),
+                    f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height
+             FROM faces f JOIN photos p ON p.id = f.photo_id
+             WHERE f.id = ?1 AND p.media_type != 'video'",
+        )?;
+        for &id in &soft {
+            let row = stmt
+                .query_row(rusqlite::params![id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i32>(2)?,
+                        (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?),
+                    ))
+                })
+                .optional()?;
+            if let Some((photo, path, orientation, bbox)) = row {
+                by_photo
+                    .entry(photo)
+                    .or_insert_with(|| (path, orientation, Vec::new()))
+                    .2
+                    .push(SoftCrop { face_id: id, bbox });
+            }
+        }
+    }
+
+    let queued = soft.len();
+    let model_dir = smriti::bootstrap::model_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        for (_, (relative, orientation, faces)) in by_photo {
+            let Ok(path) = smriti::services::path_util::safe_join_relative(&drive_root, &relative)
+            else {
+                continue;
+            };
+            if let Err(e) =
+                FaceProcessor::sharpen_crops(&drive_root, &model_dir, &path, orientation, &faces)
+            {
+                tracing::debug!("Sharpening face crops in {relative} skipped: {e}");
+            }
+        }
+        let mut busy = SHARPENING.lock().unwrap_or_else(|e| e.into_inner());
+        for id in soft {
+            busy.remove(&id);
+        }
+    });
+    Ok(queued)
+}
+
 // ---------- same person? ----------
 
 #[derive(Debug, Deserialize)]

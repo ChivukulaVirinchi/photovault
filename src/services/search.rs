@@ -394,7 +394,44 @@ impl SearchService {
         Ok(())
     }
 
+    /// Searches the user pinned, in the order they pinned them. Kept in the
+    /// library, so they travel with it; clearing recent searches keeps them.
+    pub fn pinned_queries(conn: &Connection) -> SqliteResult<Vec<String>> {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM library_meta WHERE key = 'search.pinned'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    }
+
+    /// Pin or unpin a search. Pinning one already pinned changes nothing.
+    pub fn set_pinned(conn: &Connection, query: &str, pinned: bool) -> SqliteResult<()> {
+        let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+        if query.is_empty() {
+            return Ok(());
+        }
+        let mut list = Self::pinned_queries(conn)?;
+        list.retain(|q| q != &query);
+        if pinned {
+            list.push(query);
+            let excess = list.len().saturating_sub(Self::PINNED_KEPT);
+            list.drain(..excess);
+        }
+        conn.execute(
+            "INSERT INTO library_meta (key, value) VALUES ('search.pinned', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())],
+        )?;
+        Ok(())
+    }
+
     const RECENT_KEPT: usize = 50;
+    const PINNED_KEPT: usize = 12;
 
     /// Run a unified multi-entity search.
     ///
@@ -1666,6 +1703,31 @@ mod tests {
         );
         SearchService::clear_recent(&conn).unwrap();
         assert!(SearchService::recent_queries(&conn, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pinned_searches_keep_their_order_and_survive_clearing_recent() {
+        let conn = search_test_conn();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE IF NOT EXISTS recent_searches (id INTEGER PRIMARY KEY,
+                query TEXT NOT NULL, use_count INTEGER NOT NULL DEFAULT 1);",
+        )
+        .unwrap();
+        assert!(SearchService::pinned_queries(&conn).unwrap().is_empty());
+        SearchService::set_pinned(&conn, "@Mom  #cake", true).unwrap();
+        SearchService::set_pinned(&conn, "goa 2019", true).unwrap();
+        SearchService::set_pinned(&conn, "@Mom #cake", true).unwrap();
+        assert_eq!(
+            SearchService::pinned_queries(&conn).unwrap(),
+            vec!["goa 2019", "@Mom #cake"]
+        );
+        SearchService::clear_recent(&conn).unwrap();
+        SearchService::set_pinned(&conn, "goa 2019", false).unwrap();
+        assert_eq!(
+            SearchService::pinned_queries(&conn).unwrap(),
+            vec!["@Mom #cake"]
+        );
     }
 
     #[test]

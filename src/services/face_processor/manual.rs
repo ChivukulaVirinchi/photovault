@@ -109,12 +109,13 @@ impl FaceProcessor {
     }
 }
 
-fn load_models(model_dir: &Path) -> Result<(FaceDetector, FaceEmbedder), ManualFaceError> {
-    let unavailable = |what: &str| {
-        ManualFaceError::Unavailable(format!(
-            "{what}. Enable face recognition in People or Settings."
-        ))
-    };
+fn unavailable(what: &str) -> ManualFaceError {
+    ManualFaceError::Unavailable(format!(
+        "{what}. Enable face recognition in People or Settings."
+    ))
+}
+
+fn load_detector(model_dir: &Path) -> Result<(OnnxRuntime, FaceDetector), ManualFaceError> {
     let runtime = OnnxRuntime::init().map_err(|_| unavailable("Face recognition isn't set up"))?;
     let detector_path = model_dir.join("scrfd_10g_bnkps.onnx");
     if !detector_path.exists() {
@@ -123,6 +124,11 @@ fn load_models(model_dir: &Path) -> Result<(FaceDetector, FaceEmbedder), ManualF
     let detector = FaceDetector::new_with_threads(&runtime, &detector_path, 2)
         .map_err(|_| unavailable("The face detection model could not load"))?
         .with_confidence_threshold(MANUAL_MIN_SCORE);
+    Ok((runtime, detector))
+}
+
+fn load_models(model_dir: &Path) -> Result<(FaceDetector, FaceEmbedder), ManualFaceError> {
+    let (runtime, detector) = load_detector(model_dir)?;
     let cfg = crate::config::AppConfig::load();
     let embedder = FaceEmbedder::from_config(
         &runtime,
@@ -140,51 +146,123 @@ fn load_models(model_dir: &Path) -> Result<(FaceDetector, FaceEmbedder), ManualF
     Ok((detector, embedder))
 }
 
-fn find_in(
+/// A face found again in a photo.
+struct Located {
+    /// Lined up at 112 px.
+    aligned: image::RgbImage,
+    /// Normalised (x, y, width, height).
+    bbox: (f32, f32, f32, f32),
+    confidence: f32,
+}
+
+/// The face whose centre lies in `area` (normalised), lined up at 112 px,
+/// with its normalised box and detection score.
+fn locate(
     image: &DynamicImage,
-    drawn: (f32, f32, f32, f32),
-    mut detector: FaceDetector,
-    mut embedder: FaceEmbedder,
-) -> Result<ManualFace, ManualFaceError> {
+    area: (f32, f32, f32, f32),
+    detector: &mut FaceDetector,
+) -> Option<Located> {
     let (w, h) = (image.width() as f32, image.height() as f32);
-    let drawn_px = (drawn.0 * w, drawn.1 * h, drawn.2 * w, drawn.3 * h);
-    let (x0, y0, x1, y1) = search_region(drawn_px, w, h);
+    let area_px = (area.0 * w, area.1 * h, area.2 * w, area.3 * h);
+    let (x0, y0, x1, y1) = search_region(area_px, w, h);
     if x1 <= x0 + 8 || y1 <= y0 + 8 {
-        return Err(ManualFaceError::NoFace);
+        return None;
     }
     let crop = image.crop_imm(x0, y0, x1 - x0, y1 - y0);
     let (ox, oy) = (x0 as f32, y0 as f32);
-    let local = (drawn_px.0 - ox, drawn_px.1 - oy, drawn_px.2, drawn_px.3);
+    let local = (area_px.0 - ox, area_px.1 - oy, area_px.2, area_px.3);
 
     let found = detector
         .detect(&crop)
         .into_iter()
         .filter(|f| center_inside(f.bbox, local))
-        .max_by(|a, b| iou(a.bbox, local).total_cmp(&iou(b.bbox, local)))
-        .ok_or(ManualFaceError::NoFace)?;
+        .max_by(|a, b| iou(a.bbox, local).total_cmp(&iou(b.bbox, local)))?;
 
     let mut landmarks = found.landmarks;
     for point in &mut landmarks {
         point.0 += ox;
         point.1 += oy;
     }
-    let aligned =
-        crate::ml::alignment::align_face_112(image, &landmarks).ok_or(ManualFaceError::NoFace)?;
+    let aligned = crate::ml::alignment::align_face_112(image, &landmarks)?;
+    let (bx, by, bw, bh) = found.bbox;
+    let bbox = (
+        ((bx + ox) / w).clamp(0.0, 1.0),
+        ((by + oy) / h).clamp(0.0, 1.0),
+        (bw / w).clamp(0.0, 1.0),
+        (bh / h).clamp(0.0, 1.0),
+    );
+    Some(Located {
+        aligned,
+        bbox,
+        confidence: found.confidence,
+    })
+}
+
+fn find_in(
+    image: &DynamicImage,
+    drawn: (f32, f32, f32, f32),
+    mut detector: FaceDetector,
+    mut embedder: FaceEmbedder,
+) -> Result<ManualFace, ManualFaceError> {
+    let Located {
+        aligned,
+        bbox,
+        confidence,
+    } = locate(image, drawn, &mut detector).ok_or(ManualFaceError::NoFace)?;
     let embedding = embedder.embed(&aligned).ok_or_else(|| {
         ManualFaceError::Unavailable("The face could not be read. Try again.".into())
     })?;
-    let (bx, by, bw, bh) = found.bbox;
     Ok(ManualFace {
-        bbox: (
-            ((bx + ox) / w).clamp(0.0, 1.0),
-            ((by + oy) / h).clamp(0.0, 1.0),
-            (bw / w).clamp(0.0, 1.0),
-            (bh / h).clamp(0.0, 1.0),
-        ),
-        confidence: found.confidence,
+        bbox,
+        confidence,
         embedding,
         aligned,
     })
+}
+
+/// A face whose saved crop predates full-size crops.
+pub struct SoftCrop {
+    pub face_id: i64,
+    /// Normalised box, display orientation.
+    pub bbox: (f32, f32, f32, f32),
+}
+
+impl FaceProcessor {
+    /// Crops saved before 0.6 are 80 px, too soft to judge a face when
+    /// shown large. Re-save them at the full 112 px, lined up the same way
+    /// new crops are, from the original photo. Only the picture changes:
+    /// the face's embedding and everything decided about it stay. Faces the
+    /// detector can't find again keep their old crop. Returns how many were
+    /// re-saved.
+    pub fn sharpen_crops(
+        drive_path: &Path,
+        model_dir: &Path,
+        photo_path: &Path,
+        orientation: i32,
+        faces: &[SoftCrop],
+    ) -> Result<usize, ManualFaceError> {
+        let image =
+            crate::services::image_io::open_image(photo_path).map_err(ManualFaceError::Image)?;
+        let image = crate::services::image_utils::apply_exif_orientation(image, orientation);
+        let (_runtime, mut detector) = load_detector(model_dir)?;
+        let dir = Self::faces_dir(drive_path);
+        let mut saved = 0;
+        for face in faces {
+            let Some(Located { aligned, .. }) = locate(&image, face.bbox, &mut detector) else {
+                continue;
+            };
+            if Self::save_face_crop(&aligned, &dir.join(format!("{}.jpg", face.face_id))).is_ok() {
+                saved += 1;
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Whether a saved face crop is smaller than today's 112 px.
+    pub fn crop_is_soft(drive_path: &Path, face_id: i64) -> bool {
+        image::image_dimensions(Self::faces_dir(drive_path).join(format!("{face_id}.jpg")))
+            .is_ok_and(|(w, _)| w < 112)
+    }
 }
 
 /// The drawn box grown by [`CONTEXT`] on every side, clamped to the photo,

@@ -524,6 +524,7 @@ ledger. Re-running the same archive set resumes idempotently.
 | `people.photo_faces` | `{ photo_id: i64 }` | `Vec<PhotoFaceDto>` | faces in the photo, left to right: `face_id`, normalised `bbox` `[x, y, w, h]`, `person_id`, `name`, `confirmed`, `crop_path`; "not a face" ones left out |
 | `people.face_add` | `{ photo_id: i64, bbox: [f32; 4], person_id: Option<i64> }` | `PhotoFaceDto` | a face the detector missed: the detector runs again on that area at a low threshold, and the face found is aligned and embedded like any other. `Conflict` if no face is found there or it overlaps a marked face; `MlUnavailable` without the face models; videos refused |
 | `people.face_remove_added` | `{ face_id: i64 }` | `()` | undo `face_add` (faces added this run only) |
+| `people.sharpen_faces` | `{ face_ids: Vec<i64> }` | `usize` | re-saves soft (pre-0.6, 80 px) crops among these faces at 112 px from the original photos, lined up like new crops, in the background; returns how many were queued. Embeddings and decisions are untouched; faces the detector can't find again keep their crop |
 | `people.same_person_suggestions` | `{ limit: Option<u32> }` | `Vec<SamePersonDto>` | pairs of people who are probably one (gallery score from 0.40, below the 0.55 automatic merge), never in the same photo, not marked different or snoozed; named people first. Each has `a`, `b`, `score`, a few face crops per side and `keep_id` (named, else more photos) |
 | `people.same_person_decide` | `{ a: i64, b: i64, decision: "not_now" \| "never" }` | `()` | `not_now` snoozes the pair for 30 days; `never` marks them different for good (clustering and merging respect it). "Same person" is `people.merge` |
 | `people.face_undo` | `{ token: String }` | `()` | restores the face exactly as it was before that decision (person, decision, "not this person" marks, galleries, review rows, skip); `Conflict` if the face changed since or the token is unknown. Tokens live for the app run (last 50) |
@@ -667,12 +668,15 @@ key. The old local parser fallback is disabled for Assistant execution.
 |---|---|---|
 | `search.query` | `{ q: String, offset?: u32, limit?: u32 }` | `SearchResultsDto` |
 | `search.remember` | `{ q: String }` | `()` |
-| `search.recent` | `{}` | `Vec<String>` |
+| `search.recent` | `{}` | `{ pinned: Vec<String>, recent: Vec<String> }` |
+| `search.pin` | `{ q: String, pinned: bool }` | `()` |
 | `search.recent_clear` | `{}` | `()` |
 
 `search.remember` records a search the user settled on (pressed Enter or
 opened a result); typing alone never adds one. `search.recent` returns the
-latest six, newest first; the library keeps 50.
+pinned searches in the order they were pinned, then the latest six others,
+newest first; the library keeps 50 recent and 12 pinned. Clearing recent
+searches keeps the pinned ones.
 
 `search.query` is the unified entry point. `offset` defaults to `0` and `limit`
 defaults to `200` (maximum `1000`). `SearchResultsDto.photos` and

@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search by person and thing: `@Dad @Mom #food` finds photos with both of
   them where food is in the picture. Typing `@` lists your people; an
   unknown name says so instead of finding nothing silently. (#35)
-- Recent searches appear when the search box is empty. (#38)
+- Recent searches appear when the search box is empty, and any of them
+  can be pinned to stay at the top. (#38)
 - People in a photo: press P (or the face button) in the viewer to see who
   every face is, fix any of them at any time, or drag across a face Smriti
   missed to add it. Smriti looks again in just that spot, so an added face
@@ -48,7 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names, places or dates no longer run visual search at all. (#35)
 - "Find more like this" shows 48 faces, three times larger, closest first
   with how close each is; click a face to see its photo. New face crops are
-  saved at 112 px instead of 80. (#33)
+  saved at 112 px instead of 80, and older ones are redone at 112 px from
+  the original photo the first time they are shown large ("Find more like
+  this", Review faces). (#33)
 - Error messages say what failed in plain words; the technical detail shows
   in Developer mode. Many settings, buttons and empty pages are worded more
   plainly.

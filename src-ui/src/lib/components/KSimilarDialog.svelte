@@ -24,6 +24,7 @@
       const next = await people.kSimilarToCluster(clusterId, 48);
       if (!mounted) return;
       faces = next;
+      void people.sharpenFaces(next.map((f) => f.face_id));
     } catch (e) {
       if (!mounted) return;
       error = commandErrorMessage(e);

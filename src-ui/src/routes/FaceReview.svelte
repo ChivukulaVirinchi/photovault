@@ -54,6 +54,8 @@
       if (page.items.length > 0) {
         faces = page.items;
         cursor = 0;
+        // Later cards are sharp by the time they come up.
+        void people.sharpenFaces(page.items.slice(0, 60).map((f) => f.face_id));
         return;
       }
       faces = [];

@@ -1213,7 +1213,7 @@ fn flush_result_chunk(
 mod clustering;
 mod manual;
 
-pub use manual::{iou, ManualFace, ManualFaceError};
+pub use manual::{iou, ManualFace, ManualFaceError, SoftCrop};
 
 /// Bound aggregate CPU use, not just the threads inside each inference session.
 ///

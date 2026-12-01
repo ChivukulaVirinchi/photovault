@@ -91,6 +91,7 @@ pub fn run() {
             commands::people::people_photo_faces,
             commands::people::people_face_add,
             commands::people::people_face_remove_added,
+            commands::people::people_sharpen_faces,
             commands::people::people_same_person_suggestions,
             commands::people::people_same_person_decide,
             commands::people::people_memories_hidden,
@@ -138,6 +139,7 @@ pub fn run() {
             commands::search::search_remember,
             commands::search::search_recent,
             commands::search::search_recent_clear,
+            commands::search::search_pin,
             // semantic search
             commands::semantic::semantic_status,
             commands::semantic::semantic_start_indexing,

@@ -148,6 +148,10 @@ export const people = {
   /// "Not now" or "Never" for a pair; "Same person" is `merge`.
   samePersonDecide: (a: number, b: number, decision: "not_now" | "never") =>
     mutate(call<null>("people_same_person_decide", { a, b, decision })),
+  /// Re-save soft (old 80 px) crops among these faces at full size, in the
+  /// background; they look sharp from the next view.
+  sharpenFaces: (faceIds: number[]) =>
+    call<number>("people_sharpen_faces", { face_ids: faceIds }).catch(() => 0),
   reviewFaceCount: () =>
     call<ReviewFaceCountDto>("people_review_face_count"),
   nextUnconfirmedFaces: (limit = 200, excludedFaceIds: number[] = []) =>
@@ -351,8 +355,10 @@ export const search = {
     call<SearchResults>("search_query", { q, offset, limit }),
   /// Remember a search the user settled on (Enter, or opening a result).
   remember: (q: string) => call<null>("search_remember", { q }),
-  /// The latest remembered searches, newest first.
-  recent: () => call<string[]>("search_recent"),
+  /// Pinned searches, then the latest others, newest first.
+  recent: () => call<{ pinned: string[]; recent: string[] }>("search_recent"),
+  /// Pin a search to the top of the empty search box, or unpin it.
+  pin: (q: string, pinned: boolean) => call<null>("search_pin", { q, pinned }),
   clearRecent: () => call<null>("search_recent_clear"),
 };
 
