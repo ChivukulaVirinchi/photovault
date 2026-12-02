@@ -16,6 +16,7 @@ pub mod image_io;
 pub mod image_utils;
 pub mod insights;
 pub mod install_method;
+pub mod junk;
 pub mod library_health;
 pub mod memories;
 pub mod metadata_processor;

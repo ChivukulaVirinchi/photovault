@@ -764,8 +764,8 @@
         <label>
           <span class="label-text">Provider</span>
           <select value={s.assistant_provider} onchange={(e) => patch({ assistant_provider: (e.target as HTMLSelectElement).value as Settings["assistant_provider"] })}>
-            <option value="local">Local album tools</option>
-            <option value="openai_compatible">OpenAI-compatible</option>
+            <option value="local">On this computer</option>
+            <option value="openai_compatible">Online service (OpenAI-compatible)</option>
           </select>
         </label>
         {#if s.assistant_provider === "openai_compatible"}

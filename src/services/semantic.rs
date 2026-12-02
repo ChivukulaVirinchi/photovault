@@ -516,6 +516,17 @@ impl SemanticSearchService {
             .unwrap_or_default())
     }
 
+    /// Every indexed photo's vector, for whole-library passes such as
+    /// finding junk.
+    pub fn indexed_vectors(&self, conn: &Connection) -> Result<Vec<(i64, Vec<f32>)>, String> {
+        Ok(self
+            .load_index_rows(conn)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|row| (row.photo_id, row.vector))
+            .collect())
+    }
+
     #[cfg(test)]
     fn search_vector(
         &self,

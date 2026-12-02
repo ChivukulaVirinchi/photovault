@@ -10,6 +10,7 @@ pub mod dto;
 pub mod error;
 pub mod events;
 pub mod jobs;
+pub mod local_llm;
 pub mod pagination;
 pub mod platform_share;
 pub mod state;
@@ -237,6 +238,7 @@ pub fn run() {
             // connection the checkpoint is skipped rather than stalling exit.
             // `Database::drop` performs a passive checkpoint as backstop.
             if matches!(event, tauri::RunEvent::Exit) {
+                crate::local_llm::stop();
                 if let Some(state) = app.try_state::<crate::state::AppState>() {
                     if let Ok(library) = state.library.try_read() {
                         if let Some(lib) = library.as_ref() {

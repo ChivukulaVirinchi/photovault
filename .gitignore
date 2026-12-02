@@ -39,3 +39,7 @@ Thumbs.db
 
 # Coding-agent session scratch
 /.zcode/
+
+__pycache__/
+eval/assistant/out/
+eval/assistant/train*.jsonl

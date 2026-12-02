@@ -90,6 +90,9 @@ pub struct AssistantRun {
     pub activity: Vec<AssistantActivity>,
     pub preview: Option<AssistantAlbumPreview>,
     pub album_id: Option<i64>,
+    /// Photos the last approved step moved to Trash, so it can be undone.
+    #[serde(default)]
+    pub trashed_photo_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +162,8 @@ pub enum AssistantIntent {
     CreateAlbum,
     #[default]
     Search,
+    /// Move the previewed photos to Trash.
+    Trash,
 }
 
 pub struct AssistantService;
@@ -713,7 +718,7 @@ impl AssistantService {
         } else {
             let title = parts.join(", ");
             match plan.intent {
-                AssistantIntent::CreateAlbum => title,
+                AssistantIntent::CreateAlbum | AssistantIntent::Trash => title,
                 AssistantIntent::Search => format!("{title} photos"),
             }
         }

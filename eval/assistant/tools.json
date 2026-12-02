@@ -1,0 +1,373 @@
+{
+  "plan": {
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "album": {
+          "type": "string"
+        },
+        "do": {
+          "enum": [
+            "search",
+            "album",
+            "add_to_album",
+            "cleanup",
+            "find_junk",
+            "chat"
+          ]
+        },
+        "junk": {
+          "enum": [
+            "screenshot",
+            "document",
+            "forward",
+            "accidental",
+            "screen_photo"
+          ]
+        },
+        "media": {
+          "enum": [
+            "photo",
+            "video"
+          ]
+        },
+        "people": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "place": {
+          "type": "string"
+        },
+        "what": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "do"
+      ],
+      "type": "object"
+    },
+    "system_prompt": "Turn a request to Smriti, a photo app, into a JSON plan. do: search (show photos), album (make a new album), add_to_album (add photos to an existing album), cleanup (remove junk photos), find_junk (show junk photos), chat (anything else). people: names exactly as written. place, when (a date or time as written), what (things seen in the photos), media (video only when asked), junk (screenshot, document, forward, accidental, screen_photo), album (an album name the user gave). Leave out what the user didn't say."
+  },
+  "system_prompt": "You are Smriti's photo assistant. You operate only through tools.\n\nDefault behavior: show matching photos. Create an album only when the user explicitly asks to create/make/build/save an album.\nFor follow-ups, use session context and the current_result_ids recorded in conversation history for words like this, those, these, or previous results.\nResolve explicit people, places, and dates with tools before searching. Visual concepts such as car, beach, hiking, food, dog, sea, or brands belong in semantic_text, not resolve_people. If a resolve tool returns missing items or multiple candidates, call ask_user; do not guess aliases.\nWhen asking the user to choose between known candidates, call ask_user with an options array. Do not write bullet lists manually.\nIf the user refers to an existing album or \"it\" after an album was created, use the current album from State or search_albums before adding photos.\nFor album previews, provide a clean personal album name. Do not derive names from raw leftover prompt text.\nTo clean up, call find_junk (with a kind when the user names one, such as screenshots), then preview_trash with use_current_result_set. Only preview_trash after the user asked to delete, remove, clean up or get rid of photos; finding junk alone just shows it.\nNever claim to inspect original image files. Use semantic_text only for visual concepts the user actually requested, not command words.\nFinal responses must be one short sentence. Do not mention active photos, current result set, pending preview, semantic availability, tool names, or internal state.",
+  "tools": [
+    {
+      "function": {
+        "description": "Resolve explicit person names or relation labels only, such as Amma, mom, dad, John. Do not use for visual objects, brands, activities, animals, scenes, or ordinary nouns.",
+        "name": "resolve_people",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "queries": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "queries"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Resolve place names against places present in this library.",
+        "name": "resolve_places",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "queries": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "queries"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Resolve a date phrase such as 2014, last December, or Oct 2022.",
+        "name": "resolve_date_range",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "phrase": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "phrase"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Search photos with structured filters. Default combine_mode is intersect. Use union_with_current to add matches to prior results.",
+        "name": "search_photos",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "combine_mode": {
+              "enum": [
+                "intersect",
+                "union",
+                "union_with_current"
+              ],
+              "type": "string"
+            },
+            "date_phrase": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "exclude_photo_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "include_photo_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "media_type": {
+              "enum": [
+                "photo",
+                "video",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "people_only": {
+              "type": "boolean"
+            },
+            "person_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "places": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "city": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "country": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city",
+                  "country",
+                  "label"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "semantic_text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Find existing albums by name when the user refers to an album or asks to add photos to an existing album.",
+        "name": "search_albums",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Add photos to an existing album. Use only when the user explicitly asks to add photos to an album. Provide album_id and either photo_ids or use_current_result_set.",
+        "name": "add_photos_to_album",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "album_id": {
+              "type": "integer"
+            },
+            "photo_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "use_current_result_set": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "album_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Prepare an album for user approval. Use only when the user explicitly asks to create or make an album.",
+        "name": "preview_album",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "album_name": {
+              "type": "string"
+            },
+            "photo_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "use_current_result_set": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "album_name"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Find photos probably not worth keeping: screenshots, receipts and documents, forwards and memes, blurry or accidental shots, photos of screens. Favourites, album photos and photos of named people are never included. The result becomes the current result set.",
+        "name": "find_junk",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "screenshot",
+                "document",
+                "forward",
+                "accidental",
+                "screen_photo"
+              ],
+              "type": "string"
+            },
+            "within_current_result_set": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Show photos the user asked to remove, for approval before they move to Trash. Use only when the user asks to delete, remove, clean up or get rid of photos.",
+        "name": "preview_trash",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "photo_ids": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "description": "Short title, such as Screenshots",
+              "type": "string"
+            },
+            "use_current_result_set": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Ask a concise clarification question when intent or resolved entities are ambiguous. Provide options when the possible answers are known.",
+        "name": "ask_user",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "question"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

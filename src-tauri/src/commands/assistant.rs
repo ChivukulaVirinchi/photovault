@@ -1,9 +1,10 @@
 //! Provider-led Assistant IPC commands.
 //!
 //! The model orchestrates typed tools. The app validates and executes those
-//! tools, and only creates albums after an explicit approval token.
+//! tools, and only creates albums or moves photos to Trash after an explicit
+//! approval token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -16,10 +17,13 @@ use smriti::services::assistant::{
     AssistantActivity, AssistantIntent, AssistantRun, AssistantRunStatus, AssistantSearchArgs,
     AssistantService,
 };
+use smriti::services::junk::{self, JunkKind, JunkModel};
 use smriti::services::semantic::{
     relevant_text_search_candidates, SemanticIndexCache, SemanticModelRunner,
     SemanticSearchService, SEMANTIC_TEXT_SEARCH_LIMIT,
 };
+
+use smriti::services::trash::TrashService;
 
 use crate::events::{AssistantActivityEvent, EV_ASSISTANT_ACTIVITY};
 use crate::jobs::emit;
@@ -28,6 +32,7 @@ use crate::{CommandError, CommandResult};
 
 const MAX_AGENT_STEPS: usize = 8;
 const PROVIDER_TIMEOUT_SECS: u64 = 12;
+const LOCAL_TIMEOUT_SECS: u64 = 90;
 const MAX_RECENT_SESSION_MESSAGES: usize = 10;
 const MAX_ASSISTANT_SESSIONS: usize = 20;
 const MAX_ASSISTANT_MESSAGE_CHARS: usize = 4_000;
@@ -81,6 +86,7 @@ pub async fn assistant_start(
         activity: Vec::new(),
         preview: None,
         album_id: None,
+        trashed_photo_ids: Vec::new(),
     };
     {
         let mut assistant = state.assistant.lock().await;
@@ -149,6 +155,7 @@ pub async fn assistant_continue(
         session.run.response = None;
         session.run.clarification_options.clear();
         session.run.preview = None;
+        session.run.trashed_photo_ids.clear();
         session.run.status = AssistantRunStatus::Running;
         session.run.activity.clear();
         session.draft = None;
@@ -223,9 +230,30 @@ pub async fn assistant_approve(
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let library_root = lib.drive_root.display().to_string();
     ensure_session_library(&state, &args.run_id, &library_root).await?;
-    emit_activity(&app, &state, &args.run_id, &library_root, "Creating album").await;
+    let trashing = draft.preview.intent == AssistantIntent::Trash;
+    let label = if trashing {
+        "Moving to Trash"
+    } else {
+        "Creating album"
+    };
+    emit_activity(&app, &state, &args.run_id, &library_root, label).await;
     let db = lib.db.lock().await;
-    let album_id = AssistantService::create_album(&db.conn, &draft)?;
+    let (album_id, response) = if trashing {
+        let moved = TrashService::trash_photos(&db.conn, &draft.photo_ids)?;
+        (
+            None,
+            format!(
+                "Moved {} to Trash. You can restore them from there.",
+                photos_count(moved)
+            ),
+        )
+    } else {
+        let album_id = AssistantService::create_album(&db.conn, &draft)?;
+        (
+            Some(album_id),
+            format!("Created album \"{}\".", draft.album_name),
+        )
+    };
     drop(db);
     drop(lib_guard);
 
@@ -235,8 +263,16 @@ pub async fn assistant_approve(
         .get_mut(&args.run_id)
         .ok_or_else(|| CommandError::not_found("assistant_run", &args.run_id))?;
     session.run.status = AssistantRunStatus::Completed;
-    session.run.album_id = Some(album_id);
-    session.run.response = Some(format!("Created album \"{}\".", draft.album_name));
+    session.run.album_id = album_id;
+    session.run.trashed_photo_ids = if trashing {
+        draft.photo_ids.clone()
+    } else {
+        Vec::new()
+    };
+    if trashing {
+        session.current_result_ids.clear();
+    }
+    session.run.response = Some(response);
     session.run.clarification_options.clear();
     session.draft = None;
     push_context_message(session);
@@ -259,10 +295,17 @@ async fn run_turn(
     run_id: &str,
     cfg: &smriti::config::AppConfig,
 ) -> CommandResult<AssistantRun> {
-    if cfg.assistant_provider == "local" || cfg.assistant_api_key.is_none() {
+    let local = cfg.assistant_provider == "local";
+    if local && crate::local_llm::assets().is_none() {
         return Err(CommandError::Validation {
             field: "assistant_provider".into(),
-            reason: "Provider-backed Assistant requires an OpenAI-compatible provider and API key. Local parser fallback is disabled.".into(),
+            reason: "The on-device Assistant isn't installed yet.".into(),
+        });
+    }
+    if !local && cfg.assistant_api_key.is_none() {
+        return Err(CommandError::Validation {
+            field: "assistant_provider".into(),
+            reason: "The online Assistant needs an API key.".into(),
         });
     }
 
@@ -281,6 +324,9 @@ async fn run_turn(
         if let Some(run) = run_plain_search_fast_path(&app, state, run_id, &library_root).await? {
             return Ok(run);
         }
+    }
+    if local {
+        return run_plan_turn(&app, state, run_id, &library_root).await;
     }
     let mut messages = build_provider_messages(state, run_id).await?;
     for _ in 0..MAX_AGENT_STEPS {
@@ -353,27 +399,314 @@ async fn run_turn(
                 continue;
             }
         }
-        let mut assistant = state.assistant.lock().await;
-        let session = assistant
-            .sessions
-            .get_mut(run_id)
-            .ok_or_else(|| CommandError::not_found("assistant_run", run_id))?;
-        session.run.status = if session.current_result_ids.is_empty() {
-            AssistantRunStatus::WaitingForClarification
-        } else {
-            AssistantRunStatus::ResultsReady
-        };
-        session.run.response = Some(content.clone());
-        session.run.clarification_options.clear();
-        session.messages.push(AssistantMessage {
-            role: "assistant".into(),
-            content,
-        });
-        return Ok(session.run.clone());
+        return finish_turn(state, run_id, content).await;
     }
 
     mark_failed(state, run_id, "assistant exceeded tool step limit".into()).await?;
     assistant_state_by_id(state, run_id).await
+}
+
+/// End a turn with a reply: results when there are some, otherwise the
+/// reply is a question back to the user.
+async fn finish_turn(
+    state: &AppState,
+    run_id: &str,
+    content: String,
+) -> CommandResult<AssistantRun> {
+    let mut assistant = state.assistant.lock().await;
+    let session = assistant
+        .sessions
+        .get_mut(run_id)
+        .ok_or_else(|| CommandError::not_found("assistant_run", run_id))?;
+    session.run.status = if session.current_result_ids.is_empty() {
+        AssistantRunStatus::WaitingForClarification
+    } else {
+        AssistantRunStatus::ResultsReady
+    };
+    session.run.response = Some(content.clone());
+    session.run.clarification_options.clear();
+    session.messages.push(AssistantMessage {
+        role: "assistant".into(),
+        content,
+    });
+    Ok(session.run.clone())
+}
+
+// ---------- On-device planner ----------
+
+/// What the on-device model is asked. It writes one small plan and Smriti
+/// carries it out with the same tools the online Assistant uses, so a
+/// request costs one short model call: about a second on an ordinary CPU,
+/// instead of a conversation of tool calls.
+const PLAN_PROMPT: &str = "Turn a request to Smriti, a photo app, into a JSON plan. \
+do: search (show photos), album (make a new album), add_to_album (add photos to an existing album), \
+cleanup (remove junk photos), find_junk (show junk photos), chat (anything else). \
+people: names exactly as written. place, when (a date or time as written), what (things seen in the photos), \
+media (video only when asked), junk (screenshot, document, forward, accidental, screen_photo), \
+album (an album name the user gave). Leave out what the user didn't say.";
+
+fn plan_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "do": {"enum": ["search", "album", "add_to_album", "cleanup", "find_junk", "chat"]},
+            "people": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+            "place": {"type": "string"},
+            "when": {"type": "string"},
+            "what": {"type": "string"},
+            "media": {"enum": ["photo", "video"]},
+            "junk": {"enum": ["screenshot", "document", "forward", "accidental", "screen_photo"]},
+            "album": {"type": "string"}
+        },
+        "required": ["do"],
+        "additionalProperties": false
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Plan {
+    #[serde(rename = "do")]
+    action: String,
+    #[serde(default)]
+    people: Vec<String>,
+    place: Option<String>,
+    when: Option<String>,
+    what: Option<String>,
+    media: Option<String>,
+    junk: Option<String>,
+    album: Option<String>,
+}
+
+async fn call_plan(message: &str) -> CommandResult<Plan> {
+    let base_url = crate::local_llm::base_url()
+        .await
+        .map_err(CommandError::internal)?;
+    let body = json!({
+        "model": "local",
+        "messages": [
+            {"role": "system", "content": PLAN_PROMPT},
+            {"role": "user", "content": message}
+        ],
+        "temperature": 0.0,
+        "max_tokens": 96,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "plan", "schema": plan_schema()}}
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(LOCAL_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| CommandError::internal(format!("assistant client failed: {e}")))?;
+    let res = client
+        .post(format!(
+            "{}/chat/completions",
+            base_url.trim_end_matches('/')
+        ))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| CommandError::internal(format!("on-device Assistant failed: {e}")))?;
+    let response: ProviderResponse = res.json().await.map_err(|e| {
+        CommandError::internal(format!("on-device Assistant answer was invalid: {e}"))
+    })?;
+    let content = response
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|c| c.message.content)
+        .unwrap_or_default();
+    serde_json::from_str(&content)
+        .map_err(|e| CommandError::internal(format!("on-device Assistant plan was invalid: {e}")))
+}
+
+/// Run one of the existing tools on the model's behalf.
+async fn tool(
+    app: &AppHandle,
+    state: &AppState,
+    run_id: &str,
+    library_root: &str,
+    name: &str,
+    args: Value,
+) -> CommandResult<Value> {
+    let call = ToolCall {
+        id: new_id("plan"),
+        kind: tool_call_type(),
+        function: ToolFunctionCall {
+            name: name.into(),
+            arguments: args.to_string(),
+        },
+    };
+    execute_tool(app, state, run_id, library_root, &call).await
+}
+
+async fn run_plan_turn(
+    app: &AppHandle,
+    state: &AppState,
+    run_id: &str,
+    library_root: &str,
+) -> CommandResult<AssistantRun> {
+    let message = {
+        let assistant = state.assistant.lock().await;
+        assistant
+            .sessions
+            .get(run_id)
+            .and_then(|s| s.messages.iter().rev().find(|m| m.role == "user"))
+            .map(|m| m.content.clone())
+            .unwrap_or_default()
+    };
+    emit_activity(
+        app,
+        state,
+        run_id,
+        library_root,
+        "Understanding the request",
+    )
+    .await;
+    let plan = match call_plan(&message).await {
+        Ok(plan) => plan,
+        Err(err) => {
+            mark_failed(state, run_id, err.to_string()).await?;
+            return assistant_state_by_id(state, run_id).await;
+        }
+    };
+    let reply = carry_out(app, state, run_id, library_root, &plan).await?;
+    if let Some(run) = terminal_run(state, run_id).await? {
+        return Ok(run);
+    }
+    finish_turn(state, run_id, reply).await
+}
+
+/// Carry out a plan with the tools. Returns the reply for turns that don't
+/// end in an approval.
+async fn carry_out(
+    app: &AppHandle,
+    state: &AppState,
+    run_id: &str,
+    library_root: &str,
+    plan: &Plan,
+) -> CommandResult<String> {
+    let t = |name: &'static str, args: Value| tool(app, state, run_id, library_root, name, args);
+    match plan.action.as_str() {
+        "cleanup" | "find_junk" => {
+            let found = t("find_junk", json!({ "kind": plan.junk })).await?;
+            let total = found.get("total").and_then(Value::as_u64).unwrap_or(0);
+            if total == 0 {
+                return Ok("Nothing to clean up there.".into());
+            }
+            if plan.action == "cleanup" {
+                let reason = plan
+                    .junk
+                    .as_deref()
+                    .and_then(JunkKind::from_key)
+                    .map_or("Clutter", JunkKind::label);
+                t(
+                    "preview_trash",
+                    json!({ "reason": reason, "use_current_result_set": true }),
+                )
+                .await?;
+                return Ok(String::new());
+            }
+            Ok(format!(
+                "Found {} that look like clutter.",
+                photos_count(total as usize)
+            ))
+        }
+        "search" | "album" | "add_to_album" => {
+            let mut person_ids = Vec::new();
+            if !plan.people.is_empty() {
+                let people = t("resolve_people", json!({ "queries": plan.people })).await?;
+                if let Some(name) = first_missing(&people) {
+                    return Ok(format!(
+                        "I don't know {name} yet. Name them on the People page, then ask again."
+                    ));
+                }
+                person_ids = people["matches"]
+                    .as_array()
+                    .map(|m| m.iter().filter_map(|p| p["id"].as_i64()).collect())
+                    .unwrap_or_default();
+            }
+            let mut places = Vec::new();
+            if let Some(place) = &plan.place {
+                let found = t("resolve_places", json!({ "queries": [place] })).await?;
+                if first_missing(&found).is_some() {
+                    return Ok(format!("I couldn't find photos from {place}."));
+                }
+                places = found["matches"].as_array().cloned().unwrap_or_default();
+            }
+            let found = t(
+                "search_photos",
+                json!({
+                    "person_ids": person_ids,
+                    "places": places,
+                    "date_phrase": plan.when,
+                    "semantic_text": plan.what,
+                    "media_type": plan.media,
+                }),
+            )
+            .await?;
+            let count = found.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if count == 0 {
+                return Ok("I couldn't find photos like that.".into());
+            }
+            match plan.action.as_str() {
+                "album" => {
+                    let name = plan.album.clone().unwrap_or_else(|| plan_title(plan));
+                    t(
+                        "preview_album",
+                        json!({ "album_name": name, "use_current_result_set": true }),
+                    )
+                    .await?;
+                    Ok(String::new())
+                }
+                "add_to_album" => {
+                    let query = plan.album.clone().unwrap_or_default();
+                    let albums = t("search_albums", json!({ "query": query })).await?;
+                    let Some(album_id) = albums["albums"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|a| a["album_id"].as_i64())
+                    else {
+                        return Ok(format!("I couldn't find an album called {query}."));
+                    };
+                    t(
+                        "add_photos_to_album",
+                        json!({ "album_id": album_id, "use_current_result_set": true }),
+                    )
+                    .await?;
+                    Ok(format!("Added {} to {query}.", photos_count(count)))
+                }
+                _ => Ok(format!("Found {}.", photos_count(count))),
+            }
+        }
+        _ => Ok(
+            "I can find photos, make albums, and clear out screenshots and other clutter.".into(),
+        ),
+    }
+}
+
+fn first_missing(resolved: &Value) -> Option<String> {
+    resolved["missing"]
+        .as_array()
+        .and_then(|m| m.first())
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// An album name from what the plan asked for: "Amma and Ravi, Goa, 2019".
+fn plan_title(plan: &Plan) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !plan.people.is_empty() {
+        parts.push(plan.people.join(" and "));
+    }
+    for part in [&plan.what, &plan.place, &plan.when].into_iter().flatten() {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            parts.push(first.to_uppercase().chain(chars).collect());
+        }
+    }
+    if parts.is_empty() {
+        "New album".into()
+    } else {
+        parts.join(", ")
+    }
 }
 
 async fn execute_tool(
@@ -573,6 +906,116 @@ async fn execute_tool(
                 "album_name": album_name,
                 "added": added
             }))
+        }
+        "find_junk" => {
+            emit_activity(app, state, run_id, library_root, "Looking for junk").await;
+            let kind = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(JunkKind::from_key);
+            let within = args
+                .get("within_current_result_set")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let scope: Option<HashSet<i64>> = if within {
+                let assistant = state.assistant.lock().await;
+                assistant
+                    .sessions
+                    .get(run_id)
+                    .map(|s| s.current_result_ids.iter().copied().collect())
+            } else {
+                None
+            };
+            let (drive_root, db_path, semantic_runner) = {
+                let lib_guard = state.library.read().await;
+                let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+                ensure_current_library(&lib.drive_root, library_root)?;
+                (
+                    lib.drive_root.clone(),
+                    smriti::db::db_path_for(&lib.drive_root),
+                    lib.semantic_runner.clone(),
+                )
+            };
+            let groups = tauri::async_runtime::spawn_blocking(move || {
+                let conn = smriti::db::open_secondary(&db_path)?;
+                junk_groups(&drive_root, &semantic_runner, &conn, scope.as_ref())
+            })
+            .await
+            .map_err(|e| CommandError::internal(format!("junk search failed: {e}")))??;
+            let groups: Vec<_> = groups
+                .into_iter()
+                .filter(|(k, _)| kind.is_none_or(|want| want == *k))
+                .collect();
+            let ids: Vec<i64> = groups
+                .iter()
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .collect();
+            let mut assistant = state.assistant.lock().await;
+            if let Some(session) = assistant.sessions.get_mut(run_id) {
+                session.current_result_ids = ids.clone();
+            }
+            Ok(json!({
+                "total": ids.len(),
+                "groups": groups.iter().map(|(k, ids)| json!({
+                    "kind": k.key(), "label": k.label(), "count": ids.len()
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "preview_trash" => {
+            emit_activity(app, state, run_id, library_root, "Preparing what to remove").await;
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Photos to remove");
+            let mut photo_ids = args
+                .get("photo_ids")
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+                .unwrap_or_default();
+            if args
+                .get("use_current_result_set")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let assistant = state.assistant.lock().await;
+                photo_ids = assistant
+                    .sessions
+                    .get(run_id)
+                    .map(|s| s.current_result_ids.clone())
+                    .unwrap_or_default();
+            }
+            let lib_guard = state.library.read().await;
+            let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+            ensure_current_library(&lib.drive_root, library_root)?;
+            let db = lib.db.lock().await;
+            let draft = AssistantService::preview_from_photo_ids(
+                &db.conn,
+                &photo_ids,
+                reason,
+                new_id("approval"),
+                AssistantIntent::Trash,
+            )?;
+            drop(db);
+            drop(lib_guard);
+            if stopped(state, run_id).await? {
+                return Ok(json!({ "stopped": true }));
+            }
+            let mut assistant = state.assistant.lock().await;
+            let session = assistant
+                .sessions
+                .get_mut(run_id)
+                .ok_or_else(|| CommandError::not_found("assistant_run", run_id))?;
+            session.current_result_ids = draft.photo_ids.clone();
+            session.run.status = AssistantRunStatus::WaitingForApproval;
+            session.run.preview = Some(draft.preview.clone());
+            session.run.response = Some(format!(
+                "Move {} to Trash? Nothing is deleted until you empty Trash.",
+                photos_count(draft.photo_ids.len())
+            ));
+            session.run.clarification_options.clear();
+            session.draft = Some(draft.clone());
+            push_context_message(session);
+            Ok(json!({ "approval_required": true, "count": draft.photo_ids.len() }))
         }
         "preview_album" => {
             emit_activity(app, state, run_id, library_root, "Preparing album preview").await;
@@ -886,17 +1329,25 @@ async fn call_provider(
     messages: &[ProviderMessage],
     tool_choice: Value,
 ) -> CommandResult<ProviderResponse> {
-    let key = cfg
-        .assistant_api_key
-        .as_deref()
-        .ok_or_else(|| CommandError::Validation {
-            field: "assistant_api_key".into(),
-            reason: "Assistant API key is not configured".into(),
-        })?;
-    let url = format!(
-        "{}/chat/completions",
-        cfg.assistant_base_url.trim_end_matches('/')
-    );
+    // On-device: the bundled llama-server, no key. Otherwise the provider
+    // the user set up.
+    let local = cfg.assistant_provider == "local";
+    let (base_url, key) = if local {
+        let url = crate::local_llm::base_url()
+            .await
+            .map_err(CommandError::internal)?;
+        (url, None)
+    } else {
+        let key = cfg
+            .assistant_api_key
+            .clone()
+            .ok_or_else(|| CommandError::Validation {
+                field: "assistant_api_key".into(),
+                reason: "Assistant API key is not configured".into(),
+            })?;
+        (cfg.assistant_base_url.clone(), Some(key))
+    };
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let body = json!({
         "model": cfg.assistant_model,
         "messages": messages,
@@ -905,14 +1356,21 @@ async fn call_provider(
         "temperature": 0.2,
         "max_tokens": 180
     });
+    // A CPU reads the tool list slowly the first time; later turns reuse it.
+    let timeout = if local {
+        LOCAL_TIMEOUT_SECS
+    } else {
+        PROVIDER_TIMEOUT_SECS
+    };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(PROVIDER_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|e| CommandError::internal(format!("assistant provider client failed: {e}")))?;
-    let res = client
-        .post(url)
-        .bearer_auth(key)
-        .json(&body)
+    let mut request = client.post(url).json(&body);
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    let res = request
         .send()
         .await
         .map_err(|e| CommandError::internal(format!("assistant provider request failed: {e}")))?;
@@ -937,6 +1395,8 @@ fn assistant_tools() -> Value {
       {"type":"function","function":{"name":"search_albums","description":"Find existing albums by name when the user refers to an album or asks to add photos to an existing album.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}}},
       {"type":"function","function":{"name":"add_photos_to_album","description":"Add photos to an existing album. Use only when the user explicitly asks to add photos to an album. Provide album_id and either photo_ids or use_current_result_set.","parameters":{"type":"object","properties":{"album_id":{"type":"integer"},"photo_ids":{"type":"array","items":{"type":"integer"}},"use_current_result_set":{"type":"boolean"}},"required":["album_id"],"additionalProperties":false}}},
       {"type":"function","function":{"name":"preview_album","description":"Prepare an album for user approval. Use only when the user explicitly asks to create or make an album.","parameters":{"type":"object","properties":{"album_name":{"type":"string"},"photo_ids":{"type":"array","items":{"type":"integer"}},"use_current_result_set":{"type":"boolean"}},"required":["album_name"],"additionalProperties":false}}},
+      {"type":"function","function":{"name":"find_junk","description":"Find photos probably not worth keeping: screenshots, receipts and documents, forwards and memes, blurry or accidental shots, photos of screens. Favourites, album photos and photos of named people are never included. The result becomes the current result set.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","document","forward","accidental","screen_photo"]},"within_current_result_set":{"type":"boolean"}},"additionalProperties":false}}},
+      {"type":"function","function":{"name":"preview_trash","description":"Show photos the user asked to remove, for approval before they move to Trash. Use only when the user asks to delete, remove, clean up or get rid of photos.","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"Short title, such as Screenshots"},"photo_ids":{"type":"array","items":{"type":"integer"}},"use_current_result_set":{"type":"boolean"}},"required":["reason"],"additionalProperties":false}}},
       {"type":"function","function":{"name":"ask_user","description":"Ask a concise clarification question when intent or resolved entities are ambiguous. Provide options when the possible answers are known.","parameters":{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"],"additionalProperties":false}}}
     ])
 }
@@ -1286,6 +1746,50 @@ fn semantic_photo_ids(
     }
 }
 
+fn photos_count(n: usize) -> String {
+    if n == 1 {
+        "1 photo".into()
+    } else {
+        format!("{n} photos")
+    }
+}
+
+/// Junk in the library, using visual search when it's installed (see
+/// `smriti::services::junk`). The description vectors are built once per
+/// app run.
+fn junk_groups(
+    drive_root: &std::path::Path,
+    semantic_runner: &std::sync::Arc<std::sync::Mutex<Option<SemanticModelRunner>>>,
+    conn: &rusqlite::Connection,
+    scope: Option<&HashSet<i64>>,
+) -> CommandResult<Vec<(JunkKind, Vec<i64>)>> {
+    static MODEL: std::sync::OnceLock<JunkModel> = std::sync::OnceLock::new();
+    let svc = SemanticSearchService::new(drive_root);
+    let usable = svc
+        .status(conn)
+        .is_ok_and(|s| s.assets_installed && s.onnx_runtime_installed && s.indexed_photos > 0);
+    let model = if usable && MODEL.get().is_none() {
+        let mut runner = semantic_runner
+            .lock()
+            .map_err(|_| CommandError::internal("semantic model cache poisoned"))?;
+        if runner.is_none() {
+            *runner = SemanticSearchService::model_runner().ok();
+        }
+        if let Some(runner) = runner.as_mut() {
+            match JunkModel::new(runner) {
+                Ok(model) => {
+                    let _ = MODEL.set(model);
+                }
+                Err(err) => tracing::debug!("junk descriptions unavailable: {err}"),
+            }
+        }
+        MODEL.get()
+    } else {
+        MODEL.get().filter(|_| usable)
+    };
+    junk::find_junk(conn, &svc, model, scope).map_err(CommandError::internal)
+}
+
 fn new_id(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1302,6 +1806,7 @@ Resolve explicit people, places, and dates with tools before searching. Visual c
 When asking the user to choose between known candidates, call ask_user with an options array. Do not write bullet lists manually.
 If the user refers to an existing album or "it" after an album was created, use the current album from State or search_albums before adding photos.
 For album previews, provide a clean personal album name. Do not derive names from raw leftover prompt text.
+To clean up, call find_junk (with a kind when the user names one, such as screenshots), then preview_trash with use_current_result_set. Only preview_trash after the user asked to delete, remove, clean up or get rid of photos; finding junk alone just shows it.
 Never claim to inspect original image files. Use semantic_text only for visual concepts the user actually requested, not command words.
 Final responses must be one short sentence. Do not mention active photos, current result set, pending preview, semantic availability, tool names, or internal state."#;
 
@@ -1355,6 +1860,31 @@ fn tool_call_type() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Assistant test set (`eval/assistant`) runs models against the
+    /// same tools and instructions the app uses. Regenerate after changing
+    /// either: `SMRITI_UPDATE_EVAL=1 cargo test -p smriti-tauri eval_set`.
+    #[test]
+    fn eval_set_uses_the_app_tools() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/assistant/tools.json");
+        let current = json!({
+            "system_prompt": SYSTEM_PROMPT,
+            "tools": assistant_tools(),
+            "plan": { "system_prompt": PLAN_PROMPT, "schema": plan_schema() },
+        });
+        if std::env::var_os("SMRITI_UPDATE_EVAL").is_some() {
+            let text = serde_json::to_string_pretty(&current).unwrap()
+                + "
+";
+            std::fs::write(&path, text).unwrap();
+        }
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved, current,
+            "eval/assistant/tools.json is stale; regenerate with SMRITI_UPDATE_EVAL=1"
+        );
+    }
 
     #[test]
     fn provider_messages_include_session_context() {

@@ -9,6 +9,9 @@
   import StopCircle from "lucide-svelte/icons/stop-circle";
   import Check from "lucide-svelte/icons/check";
   import Ban from "lucide-svelte/icons/ban";
+  import Undo2 from "lucide-svelte/icons/undo-2";
+  import { trash } from "../api/all";
+  import { dataRevision } from "../stores/dataRevision.svelte";
   import { assistantStore, type AssistantActivityEvent } from "../stores/assistant.svelte";
   import { libraryStore } from "../stores/library.svelte";
   import { thumbUrl } from "../thumbnail";
@@ -21,6 +24,21 @@
   const busy = $derived(assistantStore.busy);
   const activity = $derived(assistantStore.activity);
   let focusTimer: ReturnType<typeof setTimeout> | null = null;
+  let undoing = $state(false);
+
+  /** Put back what the last cleanup moved to Trash. */
+  async function undoTrash() {
+    const ids = run?.trashed_photo_ids ?? [];
+    if (ids.length === 0 || undoing) return;
+    undoing = true;
+    try {
+      await trash.restore(ids, libraryStore.session);
+      dataRevision.bump();
+      assistantStore.clear();
+    } finally {
+      undoing = false;
+    }
+  }
 
   function responseHtml(text: string): string {
     const escaped = text
@@ -170,13 +188,21 @@
 
           {#if run.status === "waiting_for_approval"}
             <div class="actions">
-              <button class="primary" onclick={() => assistantStore.approve()} disabled={busy || preview.photo_count === 0}>
+              <button class={preview.intent === "trash" ? "danger" : "primary"} onclick={() => assistantStore.approve()} disabled={busy || preview.photo_count === 0}>
                 <Check size={15} strokeWidth={1.75} />
-                Create album
+                {preview.intent === "trash" ? "Move to Trash" : "Create album"}
               </button>
               <button class="ghost" onclick={() => assistantStore.reject()} disabled={busy}>
                 <Ban size={15} strokeWidth={1.75} />
                 Cancel
+              </button>
+            </div>
+          {/if}
+          {#if run.status === "completed" && run.trashed_photo_ids.length > 0}
+            <div class="actions">
+              <button class="ghost" onclick={undoTrash} disabled={busy || undoing}>
+                <Undo2 size={15} strokeWidth={1.75} />
+                Undo
               </button>
             </div>
           {/if}
@@ -194,7 +220,7 @@
       </footer>
     {:else}
       <div class="empty">
-        <p>Ask to find photos or create an album by people, date, place, or visual meaning.</p>
+        <p>Ask to find photos, make an album, or clean up screenshots and other clutter.</p>
       </div>
     {/if}
   </div>

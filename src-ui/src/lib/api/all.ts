@@ -287,7 +287,7 @@ export interface AssistantAlbumPreview {
   media_type: string | null;
   people_only: boolean;
   semantic_text: string | null;
-  intent: "create_album" | "search";
+  intent: "create_album" | "search" | "trash";
 }
 
 export interface AssistantRun {
@@ -300,6 +300,8 @@ export interface AssistantRun {
   activity: AssistantActivity[];
   preview: AssistantAlbumPreview | null;
   album_id: number | null;
+  /** Photos the last approved step moved to Trash, for Undo. */
+  trashed_photo_ids: number[];
 }
 
 export const assistant = {

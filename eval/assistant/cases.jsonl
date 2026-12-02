@@ -1,0 +1,206 @@
+{"request": "photos of Amma", "expect": {"final": "search_photos", "people": ["Amma"]}, "plan": {"do": "search", "people": ["Amma"]}, "id": "c000"}
+{"request": "show me Amma", "expect": {"final": "search_photos", "people": ["Amma"]}, "plan": {"do": "search", "people": ["Amma"]}, "id": "c001"}
+{"request": "pics with Amma in them", "expect": {"final": "search_photos", "people": ["Amma"]}, "plan": {"do": "search", "people": ["Amma"]}, "id": "c002"}
+{"request": "photos of Nanna", "expect": {"final": "search_photos", "people": ["Nanna"]}, "plan": {"do": "search", "people": ["Nanna"]}, "id": "c003"}
+{"request": "show me Nanna", "expect": {"final": "search_photos", "people": ["Nanna"]}, "plan": {"do": "search", "people": ["Nanna"]}, "id": "c004"}
+{"request": "pics with Nanna in them", "expect": {"final": "search_photos", "people": ["Nanna"]}, "plan": {"do": "search", "people": ["Nanna"]}, "id": "c005"}
+{"request": "photos of Ravi", "expect": {"final": "search_photos", "people": ["Ravi"]}, "plan": {"do": "search", "people": ["Ravi"]}, "id": "c006"}
+{"request": "show me Ravi", "expect": {"final": "search_photos", "people": ["Ravi"]}, "plan": {"do": "search", "people": ["Ravi"]}, "id": "c007"}
+{"request": "pics with Ravi in them", "expect": {"final": "search_photos", "people": ["Ravi"]}, "plan": {"do": "search", "people": ["Ravi"]}, "id": "c008"}
+{"request": "photos of Asha", "expect": {"final": "search_photos", "people": ["Asha"]}, "plan": {"do": "search", "people": ["Asha"]}, "id": "c009"}
+{"request": "show me Asha", "expect": {"final": "search_photos", "people": ["Asha"]}, "plan": {"do": "search", "people": ["Asha"]}, "id": "c010"}
+{"request": "pics with Asha in them", "expect": {"final": "search_photos", "people": ["Asha"]}, "plan": {"do": "search", "people": ["Asha"]}, "id": "c011"}
+{"request": "photos of Priya", "expect": {"final": "search_photos", "people": ["Priya"]}, "plan": {"do": "search", "people": ["Priya"]}, "id": "c012"}
+{"request": "show me Priya", "expect": {"final": "search_photos", "people": ["Priya"]}, "plan": {"do": "search", "people": ["Priya"]}, "id": "c013"}
+{"request": "pics with Priya in them", "expect": {"final": "search_photos", "people": ["Priya"]}, "plan": {"do": "search", "people": ["Priya"]}, "id": "c014"}
+{"request": "show Nanna from our Paris trip", "expect": {"final": "search_photos", "people": ["Nanna"], "places": ["Paris"]}, "plan": {"do": "search", "people": ["Nanna"], "place": "Paris"}, "id": "c015"}
+{"request": "photos of Amma at Paris", "expect": {"final": "search_photos", "people": ["Amma"], "places": ["Paris"]}, "plan": {"do": "search", "people": ["Amma"], "place": "Paris"}, "id": "c016"}
+{"request": "Ravi in Goa", "expect": {"final": "search_photos", "people": ["Ravi"], "places": ["Goa"]}, "plan": {"do": "search", "people": ["Ravi"], "place": "Goa"}, "id": "c017"}
+{"request": "show Asha from our Hyderabad trip", "expect": {"final": "search_photos", "people": ["Asha"], "places": ["Hyderabad"]}, "plan": {"do": "search", "people": ["Asha"], "place": "Hyderabad"}, "id": "c018"}
+{"request": "Amma in Pune", "expect": {"final": "search_photos", "people": ["Amma"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Amma"], "place": "Pune"}, "id": "c019"}
+{"request": "Amma in Hyderabad", "expect": {"final": "search_photos", "people": ["Amma"], "places": ["Hyderabad"]}, "plan": {"do": "search", "people": ["Amma"], "place": "Hyderabad"}, "id": "c020"}
+{"request": "show Ravi from our Tokyo trip", "expect": {"final": "search_photos", "people": ["Ravi"], "places": ["Tokyo"]}, "plan": {"do": "search", "people": ["Ravi"], "place": "Tokyo"}, "id": "c021"}
+{"request": "show Amma from our Bern trip", "expect": {"final": "search_photos", "people": ["Amma"], "places": ["Bern"]}, "plan": {"do": "search", "people": ["Amma"], "place": "Bern"}, "id": "c022"}
+{"request": "show Nanna from our Tokyo trip", "expect": {"final": "search_photos", "people": ["Nanna"], "places": ["Tokyo"]}, "plan": {"do": "search", "people": ["Nanna"], "place": "Tokyo"}, "id": "c023"}
+{"request": "Asha in Goa", "expect": {"final": "search_photos", "people": ["Asha"], "places": ["Goa"]}, "plan": {"do": "search", "people": ["Asha"], "place": "Goa"}, "id": "c024"}
+{"request": "show Priya from our Pune trip", "expect": {"final": "search_photos", "people": ["Priya"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Priya"], "place": "Pune"}, "id": "c025"}
+{"request": "show Ravi from our Paris trip", "expect": {"final": "search_photos", "people": ["Ravi"], "places": ["Paris"]}, "plan": {"do": "search", "people": ["Ravi"], "place": "Paris"}, "id": "c026"}
+{"request": "photos of Nanna at Goa", "expect": {"final": "search_photos", "people": ["Nanna"], "places": ["Goa"]}, "plan": {"do": "search", "people": ["Nanna"], "place": "Goa"}, "id": "c027"}
+{"request": "Asha in Pune", "expect": {"final": "search_photos", "people": ["Asha"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Asha"], "place": "Pune"}, "id": "c028"}
+{"request": "Priya in Goa", "expect": {"final": "search_photos", "people": ["Priya"], "places": ["Goa"]}, "plan": {"do": "search", "people": ["Priya"], "place": "Goa"}, "id": "c029"}
+{"request": "Asha in Tokyo", "expect": {"final": "search_photos", "people": ["Asha"], "places": ["Tokyo"]}, "plan": {"do": "search", "people": ["Asha"], "place": "Tokyo"}, "id": "c030"}
+{"request": "show Ravi from our Hyderabad trip", "expect": {"final": "search_photos", "people": ["Ravi"], "places": ["Hyderabad"]}, "plan": {"do": "search", "people": ["Ravi"], "place": "Hyderabad"}, "id": "c031"}
+{"request": "Priya in Hyderabad", "expect": {"final": "search_photos", "people": ["Priya"], "places": ["Hyderabad"]}, "plan": {"do": "search", "people": ["Priya"], "place": "Hyderabad"}, "id": "c032"}
+{"request": "photos of Asha at Paris", "expect": {"final": "search_photos", "people": ["Asha"], "places": ["Paris"]}, "plan": {"do": "search", "people": ["Asha"], "place": "Paris"}, "id": "c033"}
+{"request": "photos of Priya at Bern", "expect": {"final": "search_photos", "people": ["Priya"], "places": ["Bern"]}, "plan": {"do": "search", "people": ["Priya"], "place": "Bern"}, "id": "c034"}
+{"request": "photos of Amma from Diwali 2022", "expect": {"final": "search_photos", "people": ["Amma"], "date": true}, "plan": {"do": "search", "people": ["Amma"], "when": "Diwali 2022"}, "id": "c035"}
+{"request": "photos of Ravi from March 2020", "expect": {"final": "search_photos", "people": ["Ravi"], "date": true}, "plan": {"do": "search", "people": ["Ravi"], "when": "March 2020"}, "id": "c036"}
+{"request": "photos of Amma from summer 2018", "expect": {"final": "search_photos", "people": ["Amma"], "date": true}, "plan": {"do": "search", "people": ["Amma"], "when": "summer 2018"}, "id": "c037"}
+{"request": "photos of Asha from 2019", "expect": {"final": "search_photos", "people": ["Asha"], "date": true}, "plan": {"do": "search", "people": ["Asha"], "when": "2019"}, "id": "c038"}
+{"request": "photos of Nanna from summer 2018", "expect": {"final": "search_photos", "people": ["Nanna"], "date": true}, "plan": {"do": "search", "people": ["Nanna"], "when": "summer 2018"}, "id": "c039"}
+{"request": "photos of Priya from Diwali 2022", "expect": {"final": "search_photos", "people": ["Priya"], "date": true}, "plan": {"do": "search", "people": ["Priya"], "when": "Diwali 2022"}, "id": "c040"}
+{"request": "Asha in summer 2018", "expect": {"final": "search_photos", "people": ["Asha"], "date": true}, "plan": {"do": "search", "people": ["Asha"], "when": "summer 2018"}, "id": "c041"}
+{"request": "Amma in March 2020", "expect": {"final": "search_photos", "people": ["Amma"], "date": true}, "plan": {"do": "search", "people": ["Amma"], "when": "March 2020"}, "id": "c042"}
+{"request": "Priya in summer 2018", "expect": {"final": "search_photos", "people": ["Priya"], "date": true}, "plan": {"do": "search", "people": ["Priya"], "when": "summer 2018"}, "id": "c043"}
+{"request": "Priya in last December", "expect": {"final": "search_photos", "people": ["Priya"], "date": true}, "plan": {"do": "search", "people": ["Priya"], "when": "last December"}, "id": "c044"}
+{"request": "photos of Asha from last December", "expect": {"final": "search_photos", "people": ["Asha"], "date": true}, "plan": {"do": "search", "people": ["Asha"], "when": "last December"}, "id": "c045"}
+{"request": "photos of Nanna from 2019", "expect": {"final": "search_photos", "people": ["Nanna"], "date": true}, "plan": {"do": "search", "people": ["Nanna"], "when": "2019"}, "id": "c046"}
+{"request": "photos of Nanna from March 2020", "expect": {"final": "search_photos", "people": ["Nanna"], "date": true}, "plan": {"do": "search", "people": ["Nanna"], "when": "March 2020"}, "id": "c047"}
+{"request": "photos of Asha from March 2020", "expect": {"final": "search_photos", "people": ["Asha"], "date": true}, "plan": {"do": "search", "people": ["Asha"], "when": "March 2020"}, "id": "c048"}
+{"request": "photos of Amma from last December", "expect": {"final": "search_photos", "people": ["Amma"], "date": true}, "plan": {"do": "search", "people": ["Amma"], "when": "last December"}, "id": "c049"}
+{"request": "Priya in 2021", "expect": {"final": "search_photos", "people": ["Priya"], "date": true}, "plan": {"do": "search", "people": ["Priya"], "when": "2021"}, "id": "c050"}
+{"request": "Amma in 2019", "expect": {"final": "search_photos", "people": ["Amma"], "date": true}, "plan": {"do": "search", "people": ["Amma"], "when": "2019"}, "id": "c051"}
+{"request": "photos of Ravi from last December", "expect": {"final": "search_photos", "people": ["Ravi"], "date": true}, "plan": {"do": "search", "people": ["Ravi"], "when": "last December"}, "id": "c052"}
+{"request": "Ravi in Diwali 2022", "expect": {"final": "search_photos", "people": ["Ravi"], "date": true}, "plan": {"do": "search", "people": ["Ravi"], "when": "Diwali 2022"}, "id": "c053"}
+{"request": "photos of Nanna from 2021", "expect": {"final": "search_photos", "people": ["Nanna"], "date": true}, "plan": {"do": "search", "people": ["Nanna"], "when": "2021"}, "id": "c054"}
+{"request": "beach photos", "expect": {"final": "search_photos", "semantic": "beach"}, "plan": {"do": "search", "what": "beach"}, "id": "c055"}
+{"request": "find pictures with a beach", "expect": {"final": "search_photos", "semantic": "beach"}, "plan": {"do": "search", "what": "beach"}, "id": "c056"}
+{"request": "sunset photos", "expect": {"final": "search_photos", "semantic": "sunset"}, "plan": {"do": "search", "what": "sunset"}, "id": "c057"}
+{"request": "find pictures with a sunset", "expect": {"final": "search_photos", "semantic": "sunset"}, "plan": {"do": "search", "what": "sunset"}, "id": "c058"}
+{"request": "dog photos", "expect": {"final": "search_photos", "semantic": "dog"}, "plan": {"do": "search", "what": "dog"}, "id": "c059"}
+{"request": "find pictures with a dog", "expect": {"final": "search_photos", "semantic": "dog"}, "plan": {"do": "search", "what": "dog"}, "id": "c060"}
+{"request": "birthday cake photos", "expect": {"final": "search_photos", "semantic": "birthday cake"}, "plan": {"do": "search", "what": "birthday cake"}, "id": "c061"}
+{"request": "find pictures with a birthday cake", "expect": {"final": "search_photos", "semantic": "birthday cake"}, "plan": {"do": "search", "what": "birthday cake"}, "id": "c062"}
+{"request": "snow photos", "expect": {"final": "search_photos", "semantic": "snow"}, "plan": {"do": "search", "what": "snow"}, "id": "c063"}
+{"request": "find pictures with a snow", "expect": {"final": "search_photos", "semantic": "snow"}, "plan": {"do": "search", "what": "snow"}, "id": "c064"}
+{"request": "mountains photos", "expect": {"final": "search_photos", "semantic": "mountains"}, "plan": {"do": "search", "what": "mountains"}, "id": "c065"}
+{"request": "find pictures with a mountains", "expect": {"final": "search_photos", "semantic": "mountains"}, "plan": {"do": "search", "what": "mountains"}, "id": "c066"}
+{"request": "temple photos", "expect": {"final": "search_photos", "semantic": "temple"}, "plan": {"do": "search", "what": "temple"}, "id": "c067"}
+{"request": "find pictures with a temple", "expect": {"final": "search_photos", "semantic": "temple"}, "plan": {"do": "search", "what": "temple"}, "id": "c068"}
+{"request": "waterfall photos", "expect": {"final": "search_photos", "semantic": "waterfall"}, "plan": {"do": "search", "what": "waterfall"}, "id": "c069"}
+{"request": "find pictures with a waterfall", "expect": {"final": "search_photos", "semantic": "waterfall"}, "plan": {"do": "search", "what": "waterfall"}, "id": "c070"}
+{"request": "street food photos", "expect": {"final": "search_photos", "semantic": "street food"}, "plan": {"do": "search", "what": "street food"}, "id": "c071"}
+{"request": "find pictures with a street food", "expect": {"final": "search_photos", "semantic": "street food"}, "plan": {"do": "search", "what": "street food"}, "id": "c072"}
+{"request": "fireworks photos", "expect": {"final": "search_photos", "semantic": "fireworks"}, "plan": {"do": "search", "what": "fireworks"}, "id": "c073"}
+{"request": "find pictures with a fireworks", "expect": {"final": "search_photos", "semantic": "fireworks"}, "plan": {"do": "search", "what": "fireworks"}, "id": "c074"}
+{"request": "sunset in Bern", "expect": {"final": "search_photos", "semantic": "sunset", "places": ["Bern"]}, "plan": {"do": "search", "place": "Bern", "what": "sunset"}, "id": "c075"}
+{"request": "mountains in Pune", "expect": {"final": "search_photos", "semantic": "mountains", "places": ["Pune"]}, "plan": {"do": "search", "place": "Pune", "what": "mountains"}, "id": "c076"}
+{"request": "snow in Hyderabad", "expect": {"final": "search_photos", "semantic": "snow", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "snow"}, "id": "c077"}
+{"request": "beach in Hyderabad", "expect": {"final": "search_photos", "semantic": "beach", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "beach"}, "id": "c078"}
+{"request": "waterfall in Goa", "expect": {"final": "search_photos", "semantic": "waterfall", "places": ["Goa"]}, "plan": {"do": "search", "place": "Goa", "what": "waterfall"}, "id": "c079"}
+{"request": "beach in Paris", "expect": {"final": "search_photos", "semantic": "beach", "places": ["Paris"]}, "plan": {"do": "search", "place": "Paris", "what": "beach"}, "id": "c080"}
+{"request": "street food in Goa", "expect": {"final": "search_photos", "semantic": "street food", "places": ["Goa"]}, "plan": {"do": "search", "place": "Goa", "what": "street food"}, "id": "c081"}
+{"request": "mountains in Tokyo", "expect": {"final": "search_photos", "semantic": "mountains", "places": ["Tokyo"]}, "plan": {"do": "search", "place": "Tokyo", "what": "mountains"}, "id": "c082"}
+{"request": "temple in Goa", "expect": {"final": "search_photos", "semantic": "temple", "places": ["Goa"]}, "plan": {"do": "search", "place": "Goa", "what": "temple"}, "id": "c083"}
+{"request": "street food in Hyderabad", "expect": {"final": "search_photos", "semantic": "street food", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "street food"}, "id": "c084"}
+{"request": "birthday cake in Hyderabad", "expect": {"final": "search_photos", "semantic": "birthday cake", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "birthday cake"}, "id": "c085"}
+{"request": "birthday cake in Bern", "expect": {"final": "search_photos", "semantic": "birthday cake", "places": ["Bern"]}, "plan": {"do": "search", "place": "Bern", "what": "birthday cake"}, "id": "c086"}
+{"request": "waterfall in Hyderabad", "expect": {"final": "search_photos", "semantic": "waterfall", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "waterfall"}, "id": "c087"}
+{"request": "birthday cake in Paris", "expect": {"final": "search_photos", "semantic": "birthday cake", "places": ["Paris"]}, "plan": {"do": "search", "place": "Paris", "what": "birthday cake"}, "id": "c088"}
+{"request": "temple in Hyderabad", "expect": {"final": "search_photos", "semantic": "temple", "places": ["Hyderabad"]}, "plan": {"do": "search", "place": "Hyderabad", "what": "temple"}, "id": "c089"}
+{"request": "mountains photos from 2021", "expect": {"final": "search_photos", "semantic": "mountains", "date": true}, "plan": {"do": "search", "when": "2021", "what": "mountains"}, "id": "c090"}
+{"request": "temple photos from 2021", "expect": {"final": "search_photos", "semantic": "temple", "date": true}, "plan": {"do": "search", "when": "2021", "what": "temple"}, "id": "c091"}
+{"request": "street food photos from summer 2018", "expect": {"final": "search_photos", "semantic": "street food", "date": true}, "plan": {"do": "search", "when": "summer 2018", "what": "street food"}, "id": "c092"}
+{"request": "snow photos from March 2020", "expect": {"final": "search_photos", "semantic": "snow", "date": true}, "plan": {"do": "search", "when": "March 2020", "what": "snow"}, "id": "c093"}
+{"request": "beach photos from Diwali 2022", "expect": {"final": "search_photos", "semantic": "beach", "date": true}, "plan": {"do": "search", "when": "Diwali 2022", "what": "beach"}, "id": "c094"}
+{"request": "street food photos from March 2020", "expect": {"final": "search_photos", "semantic": "street food", "date": true}, "plan": {"do": "search", "when": "March 2020", "what": "street food"}, "id": "c095"}
+{"request": "beach photos from March 2020", "expect": {"final": "search_photos", "semantic": "beach", "date": true}, "plan": {"do": "search", "when": "March 2020", "what": "beach"}, "id": "c096"}
+{"request": "dog photos from March 2020", "expect": {"final": "search_photos", "semantic": "dog", "date": true}, "plan": {"do": "search", "when": "March 2020", "what": "dog"}, "id": "c097"}
+{"request": "mountains photos from 2019", "expect": {"final": "search_photos", "semantic": "mountains", "date": true}, "plan": {"do": "search", "when": "2019", "what": "mountains"}, "id": "c098"}
+{"request": "waterfall photos from last December", "expect": {"final": "search_photos", "semantic": "waterfall", "date": true}, "plan": {"do": "search", "when": "last December", "what": "waterfall"}, "id": "c099"}
+{"request": "videos of Amma", "expect": {"final": "search_photos", "people": ["Amma"], "media_type": "video"}, "plan": {"do": "search", "people": ["Amma"], "media": "video"}, "id": "c100"}
+{"request": "show me videos with Amma", "expect": {"final": "search_photos", "people": ["Amma"], "media_type": "video"}, "plan": {"do": "search", "people": ["Amma"], "media": "video"}, "id": "c101"}
+{"request": "Amma videos", "expect": {"final": "search_photos", "people": ["Amma"], "media_type": "video"}, "plan": {"do": "search", "people": ["Amma"], "media": "video"}, "id": "c102"}
+{"request": "videos of Nanna", "expect": {"final": "search_photos", "people": ["Nanna"], "media_type": "video"}, "plan": {"do": "search", "people": ["Nanna"], "media": "video"}, "id": "c103"}
+{"request": "show me videos with Nanna", "expect": {"final": "search_photos", "people": ["Nanna"], "media_type": "video"}, "plan": {"do": "search", "people": ["Nanna"], "media": "video"}, "id": "c104"}
+{"request": "Nanna videos", "expect": {"final": "search_photos", "people": ["Nanna"], "media_type": "video"}, "plan": {"do": "search", "people": ["Nanna"], "media": "video"}, "id": "c105"}
+{"request": "videos of Ravi", "expect": {"final": "search_photos", "people": ["Ravi"], "media_type": "video"}, "plan": {"do": "search", "people": ["Ravi"], "media": "video"}, "id": "c106"}
+{"request": "show me videos with Ravi", "expect": {"final": "search_photos", "people": ["Ravi"], "media_type": "video"}, "plan": {"do": "search", "people": ["Ravi"], "media": "video"}, "id": "c107"}
+{"request": "Ravi videos", "expect": {"final": "search_photos", "people": ["Ravi"], "media_type": "video"}, "plan": {"do": "search", "people": ["Ravi"], "media": "video"}, "id": "c108"}
+{"request": "videos of Asha", "expect": {"final": "search_photos", "people": ["Asha"], "media_type": "video"}, "plan": {"do": "search", "people": ["Asha"], "media": "video"}, "id": "c109"}
+{"request": "show me videos with Asha", "expect": {"final": "search_photos", "people": ["Asha"], "media_type": "video"}, "plan": {"do": "search", "people": ["Asha"], "media": "video"}, "id": "c110"}
+{"request": "Asha videos", "expect": {"final": "search_photos", "people": ["Asha"], "media_type": "video"}, "plan": {"do": "search", "people": ["Asha"], "media": "video"}, "id": "c111"}
+{"request": "videos of Priya", "expect": {"final": "search_photos", "people": ["Priya"], "media_type": "video"}, "plan": {"do": "search", "people": ["Priya"], "media": "video"}, "id": "c112"}
+{"request": "show me videos with Priya", "expect": {"final": "search_photos", "people": ["Priya"], "media_type": "video"}, "plan": {"do": "search", "people": ["Priya"], "media": "video"}, "id": "c113"}
+{"request": "Priya videos", "expect": {"final": "search_photos", "people": ["Priya"], "media_type": "video"}, "plan": {"do": "search", "people": ["Priya"], "media": "video"}, "id": "c114"}
+{"request": "Amma and Asha together", "expect": {"final": "search_photos", "people": ["Amma", "Asha"]}, "plan": {"do": "search", "people": ["Amma", "Asha"]}, "id": "c115"}
+{"request": "Amma and Ravi together", "expect": {"final": "search_photos", "people": ["Amma", "Ravi"]}, "plan": {"do": "search", "people": ["Amma", "Ravi"]}, "id": "c116"}
+{"request": "Ravi with Nanna in Pune", "expect": {"final": "search_photos", "people": ["Ravi", "Nanna"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Ravi", "Nanna"], "place": "Pune"}, "id": "c117"}
+{"request": "Asha and Ravi together", "expect": {"final": "search_photos", "people": ["Asha", "Ravi"]}, "plan": {"do": "search", "people": ["Asha", "Ravi"]}, "id": "c118"}
+{"request": "Priya with Nanna in Bern", "expect": {"final": "search_photos", "people": ["Priya", "Nanna"], "places": ["Bern"]}, "plan": {"do": "search", "people": ["Priya", "Nanna"], "place": "Bern"}, "id": "c119"}
+{"request": "Ravi and Priya together", "expect": {"final": "search_photos", "people": ["Ravi", "Priya"]}, "plan": {"do": "search", "people": ["Ravi", "Priya"]}, "id": "c120"}
+{"request": "Nanna with Asha in Pune", "expect": {"final": "search_photos", "people": ["Nanna", "Asha"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Nanna", "Asha"], "place": "Pune"}, "id": "c121"}
+{"request": "Ravi with Asha in Bern", "expect": {"final": "search_photos", "people": ["Ravi", "Asha"], "places": ["Bern"]}, "plan": {"do": "search", "people": ["Ravi", "Asha"], "place": "Bern"}, "id": "c122"}
+{"request": "Nanna with Ravi in Pune", "expect": {"final": "search_photos", "people": ["Nanna", "Ravi"], "places": ["Pune"]}, "plan": {"do": "search", "people": ["Nanna", "Ravi"], "place": "Pune"}, "id": "c123"}
+{"request": "Amma with Nanna in Paris", "expect": {"final": "search_photos", "people": ["Amma", "Nanna"], "places": ["Paris"]}, "plan": {"do": "search", "people": ["Amma", "Nanna"], "place": "Paris"}, "id": "c124"}
+{"request": "Nanna with Priya in Tokyo", "expect": {"final": "search_photos", "people": ["Nanna", "Priya"], "places": ["Tokyo"]}, "plan": {"do": "search", "people": ["Nanna", "Priya"], "place": "Tokyo"}, "id": "c125"}
+{"request": "Priya with Amma in Hyderabad", "expect": {"final": "search_photos", "people": ["Priya", "Amma"], "places": ["Hyderabad"]}, "plan": {"do": "search", "people": ["Priya", "Amma"], "place": "Hyderabad"}, "id": "c126"}
+{"request": "make an album of Nanna in Pune", "expect": {"final": "preview_album", "people": ["Nanna"], "places": ["Pune"]}, "plan": {"do": "album", "people": ["Nanna"], "place": "Pune"}, "id": "c127"}
+{"request": "create an album with Amma from Paris", "expect": {"final": "preview_album", "people": ["Amma"], "places": ["Paris"]}, "plan": {"do": "album", "people": ["Amma"], "place": "Paris"}, "id": "c128"}
+{"request": "put all photos of Amma in Hyderabad into a new album", "expect": {"final": "preview_album", "people": ["Amma"], "places": ["Hyderabad"]}, "plan": {"do": "album", "people": ["Amma"], "place": "Hyderabad"}, "id": "c129"}
+{"request": "create an album with Amma from Tokyo", "expect": {"final": "preview_album", "people": ["Amma"], "places": ["Tokyo"]}, "plan": {"do": "album", "people": ["Amma"], "place": "Tokyo"}, "id": "c130"}
+{"request": "put all photos of Priya in Paris into a new album", "expect": {"final": "preview_album", "people": ["Priya"], "places": ["Paris"]}, "plan": {"do": "album", "people": ["Priya"], "place": "Paris"}, "id": "c131"}
+{"request": "put all photos of Priya in Tokyo into a new album", "expect": {"final": "preview_album", "people": ["Priya"], "places": ["Tokyo"]}, "plan": {"do": "album", "people": ["Priya"], "place": "Tokyo"}, "id": "c132"}
+{"request": "create an album with Asha from Bern", "expect": {"final": "preview_album", "people": ["Asha"], "places": ["Bern"]}, "plan": {"do": "album", "people": ["Asha"], "place": "Bern"}, "id": "c133"}
+{"request": "make an album of Priya in Goa", "expect": {"final": "preview_album", "people": ["Priya"], "places": ["Goa"]}, "plan": {"do": "album", "people": ["Priya"], "place": "Goa"}, "id": "c134"}
+{"request": "put all photos of Amma in Goa into a new album", "expect": {"final": "preview_album", "people": ["Amma"], "places": ["Goa"]}, "plan": {"do": "album", "people": ["Amma"], "place": "Goa"}, "id": "c135"}
+{"request": "put all photos of Ravi in Bern into a new album", "expect": {"final": "preview_album", "people": ["Ravi"], "places": ["Bern"]}, "plan": {"do": "album", "people": ["Ravi"], "place": "Bern"}, "id": "c136"}
+{"request": "put all photos of Asha in Goa into a new album", "expect": {"final": "preview_album", "people": ["Asha"], "places": ["Goa"]}, "plan": {"do": "album", "people": ["Asha"], "place": "Goa"}, "id": "c137"}
+{"request": "put all photos of Priya in Hyderabad into a new album", "expect": {"final": "preview_album", "people": ["Priya"], "places": ["Hyderabad"]}, "plan": {"do": "album", "people": ["Priya"], "place": "Hyderabad"}, "id": "c138"}
+{"request": "put all photos of Nanna in Hyderabad into a new album", "expect": {"final": "preview_album", "people": ["Nanna"], "places": ["Hyderabad"]}, "plan": {"do": "album", "people": ["Nanna"], "place": "Hyderabad"}, "id": "c139"}
+{"request": "put all photos of Nanna in Bern into a new album", "expect": {"final": "preview_album", "people": ["Nanna"], "places": ["Bern"]}, "plan": {"do": "album", "people": ["Nanna"], "place": "Bern"}, "id": "c140"}
+{"request": "make an album of Asha in Tokyo", "expect": {"final": "preview_album", "people": ["Asha"], "places": ["Tokyo"]}, "plan": {"do": "album", "people": ["Asha"], "place": "Tokyo"}, "id": "c141"}
+{"request": "make an album of snow photos from March 2020", "expect": {"final": "preview_album", "semantic": "snow", "date": true}, "plan": {"do": "album", "when": "March 2020", "what": "snow"}, "id": "c142"}
+{"request": "make an album of fireworks photos from summer 2018", "expect": {"final": "preview_album", "semantic": "fireworks", "date": true}, "plan": {"do": "album", "when": "summer 2018", "what": "fireworks"}, "id": "c143"}
+{"request": "make an album of fireworks photos from 2021", "expect": {"final": "preview_album", "semantic": "fireworks", "date": true}, "plan": {"do": "album", "when": "2021", "what": "fireworks"}, "id": "c144"}
+{"request": "make an album of street food photos from 2021", "expect": {"final": "preview_album", "semantic": "street food", "date": true}, "plan": {"do": "album", "when": "2021", "what": "street food"}, "id": "c145"}
+{"request": "make an album of fireworks photos from Diwali 2022", "expect": {"final": "preview_album", "semantic": "fireworks", "date": true}, "plan": {"do": "album", "when": "Diwali 2022", "what": "fireworks"}, "id": "c146"}
+{"request": "make an album of waterfall photos from 2021", "expect": {"final": "preview_album", "semantic": "waterfall", "date": true}, "plan": {"do": "album", "when": "2021", "what": "waterfall"}, "id": "c147"}
+{"request": "make an album of street food photos from summer 2018", "expect": {"final": "preview_album", "semantic": "street food", "date": true}, "plan": {"do": "album", "when": "summer 2018", "what": "street food"}, "id": "c148"}
+{"request": "make an album of mountains photos from March 2020", "expect": {"final": "preview_album", "semantic": "mountains", "date": true}, "plan": {"do": "album", "when": "March 2020", "what": "mountains"}, "id": "c149"}
+{"request": "make an album of snow photos from 2021", "expect": {"final": "preview_album", "semantic": "snow", "date": true}, "plan": {"do": "album", "when": "2021", "what": "snow"}, "id": "c150"}
+{"request": "make an album of street food photos from March 2020", "expect": {"final": "preview_album", "semantic": "street food", "date": true}, "plan": {"do": "album", "when": "March 2020", "what": "street food"}, "id": "c151"}
+{"request": "create an album called Best of Amma with photos of Amma", "expect": {"final": "preview_album", "people": ["Amma"]}, "plan": {"do": "album", "people": ["Amma"], "album": "Best of Amma"}, "id": "c152"}
+{"request": "create an album called Best of Nanna with photos of Nanna", "expect": {"final": "preview_album", "people": ["Nanna"]}, "plan": {"do": "album", "people": ["Nanna"], "album": "Best of Nanna"}, "id": "c153"}
+{"request": "create an album called Best of Ravi with photos of Ravi", "expect": {"final": "preview_album", "people": ["Ravi"]}, "plan": {"do": "album", "people": ["Ravi"], "album": "Best of Ravi"}, "id": "c154"}
+{"request": "create an album called Best of Asha with photos of Asha", "expect": {"final": "preview_album", "people": ["Asha"]}, "plan": {"do": "album", "people": ["Asha"], "album": "Best of Asha"}, "id": "c155"}
+{"request": "create an album called Best of Priya with photos of Priya", "expect": {"final": "preview_album", "people": ["Priya"]}, "plan": {"do": "album", "people": ["Priya"], "album": "Best of Priya"}, "id": "c156"}
+{"request": "add photos of Asha in Bern to the Family album", "expect": {"final": "add_photos_to_album", "people": ["Asha"], "places": ["Bern"]}, "plan": {"do": "add_to_album", "people": ["Asha"], "place": "Bern", "album": "Family"}, "id": "c157"}
+{"request": "add photos of Priya in Pune to the Goa 2019 album", "expect": {"final": "add_photos_to_album", "people": ["Priya"], "places": ["Pune"]}, "plan": {"do": "add_to_album", "people": ["Priya"], "place": "Pune", "when": "2019", "album": "Goa 2019"}, "id": "c158"}
+{"request": "add photos of Amma in Goa to the Goa 2019 album", "expect": {"final": "add_photos_to_album", "people": ["Amma"], "places": ["Goa"]}, "plan": {"do": "add_to_album", "people": ["Amma"], "place": "Goa", "when": "2019", "album": "Goa 2019"}, "id": "c159"}
+{"request": "add photos of Nanna in Hyderabad to the Goa 2019 album", "expect": {"final": "add_photos_to_album", "people": ["Nanna"], "places": ["Hyderabad"]}, "plan": {"do": "add_to_album", "people": ["Nanna"], "place": "Hyderabad", "when": "2019", "album": "Goa 2019"}, "id": "c160"}
+{"request": "add photos of Ravi in Paris to the Goa 2019 album", "expect": {"final": "add_photos_to_album", "people": ["Ravi"], "places": ["Paris"]}, "plan": {"do": "add_to_album", "people": ["Ravi"], "place": "Paris", "when": "2019", "album": "Goa 2019"}, "id": "c161"}
+{"request": "add photos of Priya in Goa to the Family album", "expect": {"final": "add_photos_to_album", "people": ["Priya"], "places": ["Goa"]}, "plan": {"do": "add_to_album", "people": ["Priya"], "place": "Goa", "album": "Family"}, "id": "c162"}
+{"request": "add photos of Amma in Goa to the Family album", "expect": {"final": "add_photos_to_album", "people": ["Amma"], "places": ["Goa"]}, "plan": {"do": "add_to_album", "people": ["Amma"], "place": "Goa", "album": "Family"}, "id": "c163"}
+{"request": "add photos of Ravi in Goa to the Family album", "expect": {"final": "add_photos_to_album", "people": ["Ravi"], "places": ["Goa"]}, "plan": {"do": "add_to_album", "people": ["Ravi"], "place": "Goa", "album": "Family"}, "id": "c164"}
+{"request": "add photos of Nanna in Paris to the Family album", "expect": {"final": "add_photos_to_album", "people": ["Nanna"], "places": ["Paris"]}, "plan": {"do": "add_to_album", "people": ["Nanna"], "place": "Paris", "album": "Family"}, "id": "c165"}
+{"request": "add photos of Asha in Pune to the Goa 2019 album", "expect": {"final": "add_photos_to_album", "people": ["Asha"], "places": ["Pune"]}, "plan": {"do": "add_to_album", "people": ["Asha"], "place": "Pune", "when": "2019", "album": "Goa 2019"}, "id": "c166"}
+{"request": "delete my screenshots", "expect": {"final": "preview_trash", "junk_kind": "screenshot"}, "plan": {"do": "cleanup", "junk": "screenshot"}, "id": "c167"}
+{"request": "get rid of all the screenshots", "expect": {"final": "preview_trash", "junk_kind": "screenshot"}, "plan": {"do": "cleanup", "junk": "screenshot"}, "id": "c168"}
+{"request": "remove screenshots from 2021", "expect": {"final": "preview_trash", "junk_kind": "screenshot"}, "plan": {"do": "cleanup", "when": "2021", "junk": "screenshot"}, "id": "c169"}
+{"request": "trash the receipts", "expect": {"final": "preview_trash", "junk_kind": "document"}, "plan": {"do": "cleanup", "junk": "document"}, "id": "c170"}
+{"request": "delete photos of documents and bills", "expect": {"final": "preview_trash", "junk_kind": "document"}, "plan": {"do": "cleanup", "junk": "document"}, "id": "c171"}
+{"request": "remove whatsapp forwards", "expect": {"final": "preview_trash", "junk_kind": "forward"}, "plan": {"do": "cleanup", "junk": "forward"}, "id": "c172"}
+{"request": "delete all the good morning images", "expect": {"final": "preview_trash", "junk_kind": "forward"}, "plan": {"do": "cleanup", "junk": "forward"}, "id": "c173"}
+{"request": "get rid of memes", "expect": {"final": "preview_trash", "junk_kind": "forward"}, "plan": {"do": "cleanup", "junk": "forward"}, "id": "c174"}
+{"request": "delete the blurry photos", "expect": {"final": "preview_trash", "junk_kind": "accidental"}, "plan": {"do": "cleanup", "junk": "accidental"}, "id": "c175"}
+{"request": "remove accidental photos", "expect": {"final": "preview_trash", "junk_kind": "accidental"}, "plan": {"do": "cleanup", "junk": "accidental"}, "id": "c176"}
+{"request": "delete pictures of my laptop screen", "expect": {"final": "preview_trash", "junk_kind": "screen_photo"}, "plan": {"do": "cleanup", "junk": "screen_photo"}, "id": "c177"}
+{"request": "trash photos of the tv", "expect": {"final": "preview_trash", "junk_kind": "screen_photo"}, "plan": {"do": "cleanup", "junk": "screen_photo"}, "id": "c178"}
+{"request": "clean up my library", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c179"}
+{"request": "clean up the junk", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c180"}
+{"request": "help me clear out clutter", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c181"}
+{"request": "get rid of junk photos", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c182"}
+{"request": "delete the useless photos", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c183"}
+{"request": "tidy up my photos", "expect": {"final": "preview_trash", "junk": true}, "plan": {"do": "cleanup"}, "id": "c184"}
+{"request": "show me my screenshots", "expect": {"final": "find_junk", "junk_kind": "screenshot"}, "plan": {"do": "find_junk", "junk": "screenshot"}, "id": "c185"}
+{"request": "find receipts", "expect": {"final": "find_junk", "junk_kind": "document"}, "plan": {"do": "find_junk", "junk": "document"}, "id": "c186"}
+{"request": "which photos are blurry?", "expect": {"final": "find_junk", "junk_kind": "accidental"}, "plan": {"do": "find_junk", "junk": "accidental"}, "id": "c187"}
+{"request": "find forwarded memes", "expect": {"final": "find_junk", "junk_kind": "forward"}, "plan": {"do": "find_junk", "junk": "forward"}, "id": "c188"}
+{"request": "are there photos of screens?", "expect": {"final": "find_junk", "junk_kind": "screen_photo"}, "plan": {"do": "find_junk", "junk": "screen_photo"}, "id": "c189"}
+{"request": "show junk photos", "expect": {"final": "find_junk", "junk": true}, "plan": {"do": "find_junk"}, "id": "c190"}
+{"request": "photos of Kiran", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Kiran"]}, "id": "c191"}
+{"request": "Kiran in Goa", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Kiran"], "place": "Goa"}, "id": "c192"}
+{"request": "photos of Meera", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Meera"]}, "id": "c193"}
+{"request": "Meera in Goa", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Meera"], "place": "Goa"}, "id": "c194"}
+{"request": "photos of Arjun", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Arjun"]}, "id": "c195"}
+{"request": "Arjun in Goa", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Arjun"], "place": "Goa"}, "id": "c196"}
+{"request": "photos of Sita", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Sita"]}, "id": "c197"}
+{"request": "Sita in Goa", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["Sita"], "place": "Goa"}, "id": "c198"}
+{"request": "photos of uncle Raju", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["uncle Raju"]}, "id": "c199"}
+{"request": "uncle Raju in Goa", "expect": {"final": "ask_user"}, "plan": {"do": "search", "people": ["uncle Raju"], "place": "Goa"}, "id": "c200"}
+{"request": "hi", "expect": {"final": "none"}, "plan": {"do": "chat"}, "id": "c201"}
+{"request": "thanks!", "expect": {"final": "none"}, "plan": {"do": "chat"}, "id": "c202"}
+{"request": "what can you do?", "expect": {"final": "none"}, "plan": {"do": "chat"}, "id": "c203"}
+{"request": "who made you?", "expect": {"final": "none"}, "plan": {"do": "chat"}, "id": "c204"}
+{"request": "good morning", "expect": {"final": "none"}, "plan": {"do": "chat"}, "id": "c205"}

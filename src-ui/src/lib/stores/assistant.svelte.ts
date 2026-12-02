@@ -56,6 +56,7 @@ class AssistantStore {
           activity: [],
           preview: null,
           album_id: null,
+          trashed_photo_ids: [],
         };
         const nextRun = await assistant.start(trimmed, runId);
         if (seq !== this.seq) return;
