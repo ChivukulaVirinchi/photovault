@@ -1,0 +1,60 @@
+{"id": "m000", "request": "got any pics of Priya from Tokyo?", "plan": {"do": "search", "people": ["Priya"], "place": "Tokyo"}}
+{"id": "m001", "request": "Ravi's videos", "plan": {"do": "search", "people": ["Ravi"], "media": "video"}}
+{"id": "m002", "request": "the waterfall trip in 2019", "plan": {"do": "search", "what": "waterfall", "when": "2019"}}
+{"id": "m003", "request": "temple visits in Hyderabad", "plan": {"do": "search", "place": "Hyderabad", "what": "temple"}}
+{"id": "m004", "request": "everything from summer 2018", "plan": {"do": "search", "when": "summer 2018"}}
+{"id": "m005", "request": "Amma Nanna Asha", "plan": {"do": "search", "people": ["Amma", "Nanna", "Asha"]}}
+{"id": "m006", "request": "photos where Priya is with Nanna", "plan": {"do": "search", "people": ["Priya", "Nanna"]}}
+{"id": "m007", "request": "dogs at the beach in Goa", "plan": {"do": "search", "place": "Goa", "what": "dog"}}
+{"id": "m008", "request": "can i see the snow from Bern last December", "plan": {"do": "search", "place": "Bern", "when": "last December", "what": "snow"}}
+{"id": "m009", "request": "Asha's birthday cake", "plan": {"do": "search", "people": ["Asha"], "what": "birthday cake"}}
+{"id": "m010", "request": "a video of the fireworks", "plan": {"do": "search", "what": "fireworks", "media": "video"}}
+{"id": "m011", "request": "street food in Pune", "plan": {"do": "search", "place": "Pune", "what": "street food"}}
+{"id": "m012", "request": "show sunset shots", "plan": {"do": "search", "what": "sunset"}}
+{"id": "m013", "request": "Nanna in March 2020", "plan": {"do": "search", "people": ["Nanna"], "when": "March 2020"}}
+{"id": "m014", "request": "Diwali 2022 with Amma", "plan": {"do": "search", "people": ["Amma"], "when": "Diwali 2022"}}
+{"id": "m015", "request": "mountain views from Bern", "plan": {"do": "search", "place": "Bern", "what": "mountain"}}
+{"id": "m016", "request": "Paris in 2021", "plan": {"do": "search", "place": "Paris", "when": "2021"}}
+{"id": "m017", "request": "Kiran", "plan": {"do": "search", "people": ["Kiran"]}}
+{"id": "m018", "request": "pics of Meera in Tokyo", "plan": {"do": "search", "people": ["Meera"], "place": "Tokyo"}}
+{"id": "m019", "request": "Ravi and uncle Raju", "plan": {"do": "search", "people": ["Ravi", "uncle Raju"]}}
+{"id": "m020", "request": "the dog", "plan": {"do": "search", "what": "dog"}}
+{"id": "m021", "request": "videos from Diwali 2022", "plan": {"do": "search", "when": "Diwali 2022", "media": "video"}}
+{"id": "m022", "request": "Priya Asha and Amma at the waterfall", "plan": {"do": "search", "people": ["Priya", "Asha", "Amma"], "what": "waterfall"}}
+{"id": "m023", "request": "make an album from our Tokyo trip", "plan": {"do": "album", "place": "Tokyo"}}
+{"id": "m024", "request": "an album of Nanna", "plan": {"do": "album", "people": ["Nanna"]}}
+{"id": "m025", "request": "album with the fireworks photos", "plan": {"do": "album", "what": "fireworks"}}
+{"id": "m026", "request": "make an album called Summer with summer 2018 photos", "plan": {"do": "album", "when": "summer 2018", "album": "Summer"}}
+{"id": "m027", "request": "create an album of Priya and Ravi in Paris", "plan": {"do": "album", "people": ["Priya", "Ravi"], "place": "Paris"}}
+{"id": "m028", "request": "turn the Bern snow photos into an album", "plan": {"do": "album", "place": "Bern", "what": "snow"}}
+{"id": "m029", "request": "add Amma's photos to the Family album", "plan": {"do": "add_to_album", "people": ["Amma"], "album": "Family"}}
+{"id": "m030", "request": "add the beach pics to the Goa 2019 album", "plan": {"do": "add_to_album", "what": "beach", "album": "Goa 2019"}}
+{"id": "m031", "request": "put Ravi in Pune into the Family album", "plan": {"do": "add_to_album", "people": ["Ravi"], "place": "Pune", "album": "Family"}}
+{"id": "m032", "request": "throw out the screenshots", "plan": {"do": "cleanup", "junk": "screenshot"}}
+{"id": "m033", "request": "delete forwarded memes", "plan": {"do": "cleanup", "junk": "forward"}}
+{"id": "m034", "request": "remove photos of receipts", "plan": {"do": "cleanup", "junk": "document"}}
+{"id": "m035", "request": "get rid of accidental shots", "plan": {"do": "cleanup", "junk": "accidental"}}
+{"id": "m036", "request": "delete pics of my monitor", "plan": {"do": "cleanup", "junk": "screen_photo"}}
+{"id": "m037", "request": "clean things up", "plan": {"do": "cleanup"}}
+{"id": "m038", "request": "remove blurry photos from 2021", "plan": {"do": "cleanup", "junk": "accidental", "when": "2021"}}
+{"id": "m039", "request": "how many screenshots do I have", "plan": {"do": "find_junk", "junk": "screenshot"}}
+{"id": "m040", "request": "show me photos of documents", "plan": {"do": "find_junk", "junk": "document"}}
+{"id": "m041", "request": "anything I should delete?", "plan": {"do": "find_junk"}}
+{"id": "m042", "request": "find blurry pictures", "plan": {"do": "find_junk", "junk": "accidental"}}
+{"id": "m043", "request": "find pictures of the TV screen", "plan": {"do": "find_junk", "junk": "screen_photo"}}
+{"id": "m044", "request": "good evening", "plan": {"do": "chat"}}
+{"id": "m045", "request": "you're great", "plan": {"do": "chat"}}
+{"id": "m046", "request": "what's your name?", "plan": {"do": "chat"}}
+{"id": "m047", "request": "can you help me?", "plan": {"do": "chat"}}
+{"id": "m048", "request": "is this free?", "plan": {"do": "chat"}}
+{"id": "m049", "request": "Sita's photos from 2021", "plan": {"do": "search", "people": ["Sita"], "when": "2021"}}
+{"id": "m050", "request": "Arjun videos", "plan": {"do": "search", "people": ["Arjun"], "media": "video"}}
+{"id": "m051", "request": "sunset in Goa with Amma", "plan": {"do": "search", "people": ["Amma"], "place": "Goa", "what": "sunset"}}
+{"id": "m052", "request": "Hyderabad last December", "plan": {"do": "search", "place": "Hyderabad", "when": "last December"}}
+{"id": "m053", "request": "pull up mountains", "plan": {"do": "search", "what": "mountains"}}
+{"id": "m054", "request": "Asha with the dog", "plan": {"do": "search", "people": ["Asha"], "what": "dog"}}
+{"id": "m055", "request": "temple photos", "plan": {"do": "search", "what": "temple"}}
+{"id": "m056", "request": "Pune videos from 2019", "plan": {"do": "search", "place": "Pune", "when": "2019", "media": "video"}}
+{"id": "m057", "request": "an album of Diwali 2022", "plan": {"do": "album", "when": "Diwali 2022"}}
+{"id": "m058", "request": "show Ravi at the temple in Hyderabad", "plan": {"do": "search", "people": ["Ravi"], "place": "Hyderabad", "what": "temple"}}
+{"id": "m059", "request": "Priya March 2020 Paris", "plan": {"do": "search", "people": ["Priya"], "place": "Paris", "when": "March 2020"}}
