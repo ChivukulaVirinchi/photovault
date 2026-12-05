@@ -531,7 +531,7 @@
       photoVisibility.markTrashed([id]);
       browseContext.remove([id]);
       toasts.undoable(
-        "Photo moved to trash",
+        isVideo ? "Video moved to trash" : "Photo moved to trash",
         async () => {
           await trash.restore([id], session);
           if (!mounted) return;

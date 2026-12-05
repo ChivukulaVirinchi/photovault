@@ -3,8 +3,10 @@ import { library } from "./api/library";
 import { photos } from "./api/photos";
 
 const MAX_POSTER_EDGE = 860;
-const VIDEO_METADATA_TIMEOUT_MS = 8_000;
-const VIDEO_SEEK_TIMEOUT_MS = 5_000;
+// Generous: a large video on a spinning external drive can take a while
+// to open, and a timeout leaves the tile without a preview.
+const VIDEO_METADATA_TIMEOUT_MS = 25_000;
+const VIDEO_SEEK_TIMEOUT_MS = 15_000;
 
 export async function probeVideoPoster(id: number): Promise<string | null> {
   const { absolute_path, library_session_id, file_hash } = await library.resolvePath(id);

@@ -280,6 +280,9 @@ impl FaceProcessor {
         // Build a custom rayon thread pool so we don't pollute the global pool
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(num_workers)
+            // Below the app's own threads, so scrolling and opening photos
+            // win the CPU whenever both want it.
+            .start_handler(|_| lower_thread_priority())
             .build()
             .map_err(|e| format!("Failed to create thread pool: {}", e))?;
 
@@ -322,10 +325,13 @@ impl FaceProcessor {
             let cancel = cancel.clone();
             let writer_resolver_weights = resolver_weights;
             std::thread::spawn(move || -> Result<(usize, usize), String> {
+                lower_thread_priority();
                 let writer_db = Database::open_for_drive(&drive_path_buf)
                     .map_err(|e| format!("Failed to open writer DB: {}", e))?;
                 let mut total_faces = 0usize;
                 let mut photos_processed = 0usize;
+                let mut faces_at_last_grouping = 0usize;
+                let mut photos_at_last_grouping = 0usize;
                 while let Ok(chunk) = chunk_rx.recv() {
                     let was_cancelled = cancel.load(Ordering::Relaxed);
                     let (faces_added, photos_added) = flush_result_chunk(
@@ -339,6 +345,29 @@ impl FaceProcessor {
                     )?;
                     total_faces += faces_added;
                     photos_processed += photos_added;
+                    // Group new faces into people every so often, not only
+                    // at the very end: a long scan that's stopped or closed
+                    // part-way otherwise leaves People empty for hours (or
+                    // for good, if it never runs to the end).
+                    if !was_cancelled_now(&cancel)
+                        && photos_processed - photos_at_last_grouping >= REGROUP_EVERY_PHOTOS
+                        && total_faces > faces_at_last_grouping
+                    {
+                        photos_at_last_grouping = photos_processed;
+                        faces_at_last_grouping = total_faces;
+                        let repo = FaceRepo::new(&writer_db.conn);
+                        match FaceProcessor::run_clustering(
+                            &repo,
+                            clustering_threshold,
+                            writer_resolver_weights,
+                        ) {
+                            Ok(n) => {
+                                tracing::info!("Mid-run grouping: {n} new people");
+                                chunks_flushed.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(e) => tracing::debug!("Mid-run grouping skipped: {e}"),
+                        }
+                    }
                 }
                 Ok((total_faces, photos_processed))
             })
@@ -1090,6 +1119,42 @@ impl FaceProcessor {
 ///
 /// Returns `(faces_added, photos_added)` for stats only — durable state
 /// is the SQL writes.
+/// How many photos between mid-run groupings of faces into people.
+const REGROUP_EVERY_PHOTOS: usize = 200;
+
+fn was_cancelled_now(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
+}
+
+/// Run the calling thread below normal priority: background face work
+/// yields to the interface and to photo loading.
+fn lower_thread_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_LOWEST: i32 = -2;
+        // SAFETY: changes only the calling thread's scheduling priority.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn nice(inc: i32) -> i32;
+        }
+        // On Linux, nice() applies to the calling thread only.
+        // SAFETY: adjusts only this thread's niceness.
+        unsafe {
+            nice(10);
+        }
+    }
+}
+
 fn flush_result_chunk(
     db: &Database,
     faces_dir: &Path,

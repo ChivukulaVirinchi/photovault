@@ -102,6 +102,49 @@ pub async fn library_cache_location_set(
     state: State<'_, AppState>,
     args: CacheLocationSetArgs,
 ) -> CommandResult<JobIdDto> {
+    start_move(&app, &state, args).await
+}
+
+/// Thumbnails on a spinning external drive make every scroll wait on the
+/// disk. When a library there has no choice recorded on this computer,
+/// move its caches here once, in the background. Choosing "keep in the
+/// library" in Settings is remembered and respected.
+pub async fn keep_local_if_external(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (root, db) = {
+        let guard = state.library.read().await;
+        let Some(lib) = guard.as_ref() else { return };
+        (lib.drive_root.clone(), lib.db.clone())
+    };
+    if !cache_location::on_external_drive(&root) || cache_location::local_base(&root).is_some() {
+        return;
+    }
+    let id = {
+        let db = db.lock().await;
+        match cache_location::library_id(&db.conn) {
+            Ok(id) => id,
+            Err(_) => return,
+        }
+    };
+    if AppConfig::load().caches_kept_in_library.contains(&id) {
+        return;
+    }
+    let args = CacheLocationSetArgs {
+        on_this_computer: true,
+        folder: None,
+    };
+    match start_move(app, &state, args).await {
+        Ok(_) => tracing::info!("Moving thumbnails of an external-drive library to this computer"),
+        Err(e) => tracing::info!("Thumbnails stay in the library: {e}"),
+    }
+}
+
+async fn start_move(
+    app: &AppHandle,
+    state: &AppState,
+    args: CacheLocationSetArgs,
+) -> CommandResult<JobIdDto> {
+    let app = app.clone();
     let _lifecycle = state.library_lifecycle.lock().await;
     let (root, db, thumbnails) = {
         let guard = state.library.read().await;
@@ -148,8 +191,10 @@ pub async fn library_cache_location_set(
         }
         std::fs::create_dir_all(&to)?;
         allow_media(&app, &to)?;
+        remember_kept_in_library(&id, false);
         (current.clone().unwrap_or_else(|| in_library.clone()), to)
     } else {
+        remember_kept_in_library(&id, true);
         let Some(from) = current.clone() else {
             return Err(CommandError::Conflict {
                 reason: "they are already kept in the library".into(),
@@ -158,7 +203,7 @@ pub async fn library_cache_location_set(
         (from, in_library.clone())
     };
 
-    let job = jobs::start_job(&state, JobKind::CacheMove).await?;
+    let job = jobs::start_job(state, JobKind::CacheMove).await?;
     let job_id = job.id.clone();
     let cancel = job.cancel.clone();
     let app_task = app.clone();
@@ -216,6 +261,20 @@ pub async fn library_cache_location_set(
         jobs::finish_job(&state, &job_task).await;
     });
     Ok(JobIdDto { job_id })
+}
+
+fn remember_kept_in_library(id: &str, kept: bool) {
+    let mut cfg = AppConfig::load();
+    let changed = if kept {
+        cfg.caches_kept_in_library.insert(id.to_string())
+    } else {
+        cfg.caches_kept_in_library.remove(id)
+    };
+    if changed {
+        if let Err(e) = cfg.save() {
+            tracing::warn!("Couldn't remember where caches are kept: {e}");
+        }
+    }
 }
 
 /// Everything is copied: remember the choice, switch, catch files written

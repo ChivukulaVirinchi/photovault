@@ -52,6 +52,20 @@ type ExactCandidate = (i64, String, Option<String>, i64);
 /// listing. Burst-style near-dupes belong to the burst detector.
 const PHASH_HAMMING_THRESHOLD: u32 = 4;
 
+/// Which fingerprint `photos.phash` holds. Version 1 kept only the first
+/// 8 bytes of a longer gradient hash, which for many photos is nearly all
+/// zeros; unrelated photos then "matched" and chained into groups of
+/// hundreds. Libraries with an older version get their fingerprints and
+/// unreviewed visual groups cleared, and rebuilt on the next pass.
+pub const PHASH_VERSION: &str = "3";
+const PHASH_VERSION_KEY: &str = "phash.version";
+
+/// A 64-bit DCT hash sets about half its bits. One with very few (or very
+/// many) set is a near-blank fingerprint (fog, a wall, a black frame) that
+/// would match any other blank one; those are only grouped when identical.
+const PHASH_MIN_BITS: u32 = 8;
+const PHASH_MAX_BITS: u32 = 56;
+
 /// Duplicate detection service
 pub struct DuplicateDetector;
 
@@ -80,6 +94,40 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
 }
 
 impl DuplicateDetector {
+    /// Clear fingerprints made by an older hash, and the unreviewed visual
+    /// groups built from them, so they're rebuilt correctly. Cheap when
+    /// already current; returns true when it cleared anything.
+    pub fn ensure_phash_version(conn: &Connection) -> rusqlite::Result<bool> {
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT value FROM library_meta WHERE key = ?1",
+                [PHASH_VERSION_KEY],
+                |r| r.get(0),
+            )
+            .ok();
+        if current.as_deref() == Some(PHASH_VERSION) {
+            return Ok(false);
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("UPDATE photos SET phash = NULL WHERE phash IS NOT NULL", [])?;
+        tx.execute(
+            "DELETE FROM duplicate_group_members WHERE group_id IN
+               (SELECT id FROM duplicate_groups WHERE duplicate_type = 'perceptual' AND resolved = FALSE)",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM duplicate_groups WHERE duplicate_type = 'perceptual' AND resolved = FALSE",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [PHASH_VERSION_KEY, PHASH_VERSION],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn find_duplicates_cancellable(
         conn: &Connection,
         drive_root: &Path,
@@ -207,7 +255,7 @@ impl DuplicateDetector {
     /// Find perceptually-similar duplicate groups (re-edits, re-saves,
     /// quality-adjusted exports). Computes phash on demand for any
     /// photo where it's NULL and persists into `photos.phash`, then
-    /// groups by Hamming distance ≤ 10 across the 64-bit hashes.
+    /// groups photos within `PHASH_HAMMING_THRESHOLD` bits of a centre.
     ///
     /// Excludes photos already grouped as exact duplicates so the UI
     /// doesn't show the same pair twice.
@@ -230,6 +278,7 @@ impl DuplicateDetector {
         // have one. Prefer the DB thumbnail path, then known thumbnail
         // tiers, then the original file so duplicate detection is not
         // coupled to a particular cache size.
+        Self::ensure_phash_version(conn)?;
         Self::backfill_phashes(conn, drive_root, cancel, &mut progress)?;
         if is_cancelled(cancel) {
             return Ok(Vec::new());
@@ -270,17 +319,14 @@ impl DuplicateDetector {
         // match has at least one identical band. That avoids the old
         // O(n^2) full comparison while preserving recall for the
         // configured threshold.
-        fn find(p: &mut [usize], mut x: usize) -> usize {
-            while p[x] != x {
-                p[x] = p[p[x]];
-                x = p[x];
-            }
-            x
-        }
         let n = rows.len();
         let phashes: Vec<u64> = rows.iter().map(|r| r.1 as u64).collect();
-        let mut parent: Vec<usize> = (0..n).collect();
-        let mut representatives = std::collections::HashMap::new();
+        // Photos with an identical fingerprint ride along with the first
+        // one seen (their representative); only representatives are compared.
+        let mut copies_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut representatives: std::collections::HashMap<u64, usize> =
+            std::collections::HashMap::new();
         const BANDS: [(u32, u32); 5] = [(0, 13), (13, 13), (26, 13), (39, 13), (52, 12)];
         let mut buckets: std::collections::HashMap<(usize, u64), Vec<usize>> =
             std::collections::HashMap::with_capacity(n * BANDS.len());
@@ -289,10 +335,14 @@ impl DuplicateDetector {
                 return Ok(Vec::new());
             }
             if let Some(&representative) = representatives.get(&hash) {
-                parent[idx] = representative;
+                copies_of[representative].push(idx);
                 continue;
             }
             representatives.insert(hash, idx);
+            let bits = hash.count_ones();
+            if !(PHASH_MIN_BITS..=PHASH_MAX_BITS).contains(&bits) {
+                continue; // near-blank: grouped only with identical copies
+            }
             for (band_idx, (shift, width)) in BANDS.iter().copied().enumerate() {
                 let mask = (1u64 << width) - 1;
                 buckets
@@ -337,11 +387,8 @@ impl DuplicateDetector {
                         }
                         let dist = (phashes[a_idx] ^ phashes[b_idx]).count_ones();
                         if dist <= PHASH_HAMMING_THRESHOLD {
-                            let ra = find(&mut parent, a_idx);
-                            let rb = find(&mut parent, b_idx);
-                            if ra != rb {
-                                parent[ra] = rb;
-                            }
+                            neighbours[a_idx].push(b_idx);
+                            neighbours[b_idx].push(a_idx);
                             matches += 1;
                         }
                     }
@@ -361,15 +408,31 @@ impl DuplicateDetector {
             return Ok(Vec::new());
         }
 
-        let mut groups_map: std::collections::HashMap<usize, Vec<usize>> =
-            std::collections::HashMap::new();
-        for i in 0..rows.len() {
-            let r = find(&mut parent, i);
-            groups_map.entry(r).or_default().push(i);
-        }
-
+        // Star groups, not chains: every member is within the threshold of
+        // the group's centre. Chaining A~B~C~... joined photos that look
+        // nothing alike; a photo with many matches becomes a centre first.
+        let mut order: Vec<usize> = (0..n)
+            .filter(|&i| !neighbours[i].is_empty() || !copies_of[i].is_empty())
+            .collect();
+        order.sort_by_key(|&i| (std::cmp::Reverse(neighbours[i].len()), i));
+        let mut taken = vec![false; n];
         let mut groups = Vec::new();
-        for (_root, members) in groups_map {
+        for centre in order {
+            if taken[centre] {
+                continue;
+            }
+            let mut members = vec![centre];
+            members.extend(neighbours[centre].iter().copied().filter(|&m| !taken[m]));
+            members.sort_unstable();
+            members.dedup();
+            for &m in &members {
+                taken[m] = true;
+            }
+            let with_copies: Vec<usize> = members
+                .iter()
+                .flat_map(|&m| std::iter::once(m).chain(copies_of[m].iter().copied()))
+                .collect();
+            let members = with_copies;
             if members.len() < 2 {
                 continue;
             }
@@ -378,8 +441,7 @@ impl DuplicateDetector {
                 .map(|&m| (rows[m].0, rows[m].2.clone(), rows[m].3.clone(), rows[m].4))
                 .collect();
             let suggested_keep_id = Self::suggest_keep(&photo_quad);
-            // Components are transitively connected; their endpoints need not
-            // be within the pairwise threshold. Use the first member as a key.
+            // Keyed by the centre's fingerprint.
             let phash_key = format!("phash:{:016x}", rows[members[0]].1 as u64);
             groups.push(DuplicateGroup {
                 hash: phash_key,
@@ -512,16 +574,26 @@ impl DuplicateDetector {
             Some(o) => crate::services::image_utils::apply_exif_orientation(img, o),
             None => img,
         };
+        Ok(Self::phash_of(&img))
+    }
+
+    /// A classic 64-bit pHash: each of the 64 lowest DCT frequencies
+    /// against their median, so about half the bits are set. (Against the
+    /// mean, the large DC term left nearly every bit 0 and unrelated photos
+    /// matched.) Exactly 8 bytes, so nothing is cut off when stored.
+    fn phash_of(img: &image::DynamicImage) -> i64 {
         let hasher = HasherConfig::new()
-            .hash_alg(HashAlg::DoubleGradient)
+            .hash_alg(HashAlg::Median)
+            .preproc_dct()
             .hash_size(8, 8)
             .to_hasher();
-        let h = hasher.hash_image(&img);
+        let h = hasher.hash_image(img);
         let bytes = h.as_bytes();
+        debug_assert_eq!(bytes.len(), 8);
         let mut buf = [0u8; 8];
         let n = bytes.len().min(8);
         buf[..n].copy_from_slice(&bytes[..n]);
-        Ok(i64::from_le_bytes(buf))
+        i64::from_le_bytes(buf)
     }
 
     /// Suggest which photo to keep from a duplicate group
@@ -616,6 +688,157 @@ mod tests {
     use image::{Rgb, RgbImage};
     use rusqlite::Connection;
     use tempfile::tempdir;
+
+    /// Photos with given fingerprints, marked current so they're used as is.
+    /// A synthetic "photo": soft blobs whose layout depends on `seed`.
+    fn scene(seed: u32) -> image::DynamicImage {
+        let mut state = seed.wrapping_mul(2654435761).wrapping_add(1);
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let blobs: Vec<(f32, f32, f32, f32)> = (0..6)
+            .map(|_| {
+                let x = (next() % 256) as f32;
+                let y = (next() % 192) as f32;
+                let r = 20.0 + (next() % 60) as f32;
+                let v = (next() % 255) as f32;
+                (x, y, r, v)
+            })
+            .collect();
+        let img = RgbImage::from_fn(256, 192, |x, y| {
+            let mut v = 60.0;
+            for &(bx, by, r, bv) in &blobs {
+                let d = ((x as f32 - bx).powi(2) + (y as f32 - by).powi(2)).sqrt();
+                if d < r {
+                    v = bv;
+                }
+            }
+            let v = v as u8;
+            Rgb([v, v / 2 + 40, 255 - v])
+        });
+        image::DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    fn fingerprints_use_about_half_their_bits_and_tell_photos_apart() {
+        let hashes: Vec<u64> = (0..24)
+            .map(|s| DuplicateDetector::phash_of(&scene(s)) as u64)
+            .collect();
+        for h in &hashes {
+            let bits = h.count_ones();
+            assert!(
+                (20..=44).contains(&bits),
+                "fingerprint {h:#018x} has {bits} bits set"
+            );
+        }
+        for i in 0..hashes.len() {
+            for j in i + 1..hashes.len() {
+                let d = (hashes[i] ^ hashes[j]).count_ones();
+                assert!(
+                    d > PHASH_HAMMING_THRESHOLD,
+                    "scenes {i} and {j} are only {d} bits apart"
+                );
+            }
+        }
+        // The same scene, smaller and slightly brighter, still matches.
+        let original = scene(3);
+        let resized = original
+            .resize_exact(128, 96, image::imageops::FilterType::Triangle)
+            .brighten(8);
+        let d = (DuplicateDetector::phash_of(&original) ^ DuplicateDetector::phash_of(&resized))
+            .count_ones();
+        assert!(
+            d <= PHASH_HAMMING_THRESHOLD,
+            "a resized copy is {d} bits away"
+        );
+    }
+
+    fn library_with_hashes(hashes: &[u64]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO library_meta (key, value) VALUES ('phash.version', ?1)",
+            [PHASH_VERSION],
+        )
+        .unwrap();
+        for (i, h) in hashes.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, media_type, is_trashed, phash)
+                 VALUES (?1, ?2, ?2, ?2, 100, 'photo', 0, ?3)",
+                rusqlite::params![i as i64 + 1, format!("p{i}.jpg"), *h as i64],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn visual_groups_do_not_chain_unlike_photos_together() {
+        // Each step flips 4 bits: neighbours match, the ends don't.
+        let a: u64 = 0xA5A5_5A5A_F0F0_0F0F;
+        let b = a ^ 0xF;
+        let c = b ^ 0xF0;
+        let d = c ^ 0xF00;
+        let conn = library_with_hashes(&[a, b, c, d]);
+        let groups = DuplicateDetector::find_perceptual_duplicates(
+            &conn,
+            Path::new("."),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        // Every member is within the threshold of the centre, so the chain
+        // stops short of the fourth photo.
+        assert_eq!(groups[0].photo_ids.len(), 3);
+    }
+
+    #[test]
+    fn near_blank_fingerprints_only_match_identical_ones() {
+        // Few bits set: fog, a wall, a black frame. Close in bits, not in looks.
+        let conn = library_with_hashes(&[0b11, 0b101, 0b1001, 0b11]);
+        let groups = DuplicateDetector::find_perceptual_duplicates(
+            &conn,
+            Path::new("."),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].photo_ids, vec![1, 4]);
+    }
+
+    #[test]
+    fn old_fingerprints_and_their_groups_are_cleared_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, media_type, is_trashed, phash)
+               VALUES (1, 'a.jpg', 'a.jpg', 'a', 1, 'photo', 0, 3), (2, 'b.jpg', 'b.jpg', 'b', 1, 'photo', 0, 5);
+             INSERT INTO duplicate_groups (id, group_hash, duplicate_type) VALUES (1, 'phash:3', 'perceptual'), (2, 'sha', 'exact');
+             INSERT INTO duplicate_group_members (group_id, photo_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2);",
+        )
+        .unwrap();
+        assert!(DuplicateDetector::ensure_phash_version(&conn).unwrap());
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE phash IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        let kinds: Vec<String> = conn
+            .prepare("SELECT duplicate_type FROM duplicate_groups")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kinds, vec!["exact"]);
+        assert!(!DuplicateDetector::ensure_phash_version(&conn).unwrap());
+    }
 
     #[test]
     fn test_suggest_keep_prefers_good_paths() {

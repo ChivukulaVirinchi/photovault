@@ -9,6 +9,27 @@ use crate::state::AppState;
 use crate::thumbnail_upgrade::{upgrade_covers_to_medium, CoverInput};
 use crate::{CommandError, CommandResult};
 
+/// Run memory work on its own database connection, off the async threads.
+/// It never waits for (or holds) the library's shared connection, so the
+/// rest of the app stays responsive while it builds.
+async fn on_own_connection<T: Send + 'static>(
+    state: &State<'_, AppState>,
+    work: impl FnOnce(&rusqlite::Connection) -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    let db_path = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        smriti::db::db_path_for(&lib.drive_root)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = smriti::db::open_secondary(&db_path)
+            .map_err(|e| CommandError::internal(format!("memories: {e}")))?;
+        work(&conn)
+    })
+    .await
+    .map_err(|e| CommandError::internal(format!("memories worker failed: {e}")))?
+}
+
 fn validated_album_name(name: String) -> CommandResult<String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -69,25 +90,29 @@ pub async fn memories_today(state: State<'_, AppState>) -> CommandResult<Vec<Mem
     if !smriti::config::AppConfig::load().memories_enabled {
         return Ok(Vec::new());
     }
-    let (cards, hero_inputs, drive_root, thumbs) = {
+    let (drive_root, thumbs) = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        let db = lib.db.lock().await;
+        (lib.drive_root.clone(), lib.thumbnails.clone())
+    };
+    let (cards, hero_inputs) = on_own_connection(&state, |conn| {
         let today = Local::now().date_naive();
-        if !smriti::services::memories::library_is_old_enough(&db.conn, today) {
-            return Ok(Vec::new());
+        if !smriti::services::memories::library_is_old_enough(conn, today) {
+            return Ok((Vec::new(), Vec::new()));
         }
-        let cards = smriti::services::memories::generate_for_today_cached(&db.conn, today)
+        let cards = smriti::services::memories::generate_for_today_cached(conn, today)
             .map_err(|s| CommandError::internal(format!("memories: {s}")))?;
         let dtos: Vec<MemoryCardDto> = cards.into_iter().map(Into::into).collect();
-        let inputs = collect_hero_inputs(&db.conn, &dtos)?;
-        // The medium-thumbnail upgrade runs outside this lock to keep
-        // the DB free for other handlers.
         // Keep the small rendition as an immediate fallback. A medium
         // upgrade is best effort; a failed/slow source must not turn a
         // perfectly usable card into an empty image.
-        (dtos, inputs, lib.drive_root.clone(), lib.thumbnails.clone())
-    };
+        let inputs = collect_hero_inputs(conn, &dtos)?;
+        Ok((dtos, inputs))
+    })
+    .await?;
+    if cards.is_empty() {
+        return Ok(cards);
+    }
 
     learn_taste_in_background(drive_root.clone());
     let upgrades = upgrade_covers_to_medium(thumbs, drive_root, hero_inputs).await;
@@ -113,31 +138,27 @@ pub async fn memories_detail(
     if !smriti::config::AppConfig::load().memories_enabled {
         return Err(CommandError::not_found("memory", args.memory_id));
     }
-    let (mut dto, photos, hero_input, drive_root, thumbs) = {
+    let (drive_root, thumbs) = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        let db = lib.db.lock().await;
+        (lib.drive_root.clone(), lib.thumbnails.clone())
+    };
+    let memory_id = args.memory_id.clone();
+    let (mut dto, photos, hero_input) = on_own_connection(&state, move |conn| {
         let today = Local::now().date_naive();
-        let cards = smriti::services::memories::generate_for_today_cached(&db.conn, today)
+        let cards = smriti::services::memories::generate_for_today_cached(conn, today)
             .map_err(|s| CommandError::internal(format!("memories: {s}")))?;
         let card = cards
             .into_iter()
-            .find(|c| c.id == args.memory_id)
-            .ok_or_else(|| CommandError::not_found("memory", args.memory_id.clone()))?;
-
-        let photo_repo = smriti::db::PhotoRepo::new(&db.conn);
-        let photos = photo_repo.get_by_ids(&card.photo_ids)?;
+            .find(|c| c.id == memory_id)
+            .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
+        let photos = smriti::db::PhotoRepo::new(conn).get_by_ids(&card.photo_ids)?;
         let dto: MemoryCardDto = card.into();
-        let inputs = collect_hero_inputs(&db.conn, std::slice::from_ref(&dto))?;
+        let inputs = collect_hero_inputs(conn, std::slice::from_ref(&dto))?;
         let summaries: Vec<PhotoSummaryDto> = photos.iter().map(PhotoSummaryDto::from).collect();
-        (
-            dto,
-            summaries,
-            inputs,
-            lib.drive_root.clone(),
-            lib.thumbnails.clone(),
-        )
-    };
+        Ok((dto, summaries, inputs))
+    })
+    .await?;
 
     let upgrades = upgrade_covers_to_medium(thumbs, drive_root, hero_input).await;
     if let Some((_, path)) = upgrades.into_iter().next() {
@@ -326,16 +347,21 @@ pub async fn memories_story(
     state: State<'_, AppState>,
     args: MemoriesDetailArgs,
 ) -> CommandResult<StoryDto> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    let today = Local::now().date_naive();
-    let card = smriti::services::memories::generate_for_today_cached(&db.conn, today)
-        .map_err(|s| CommandError::internal(format!("memories: {s}")))?
-        .into_iter()
-        .find(|c| c.id == args.memory_id)
-        .ok_or_else(|| CommandError::not_found("memory", args.memory_id.clone()))?;
-    let reel = smriti::services::reel::build(&db.conn, &card.photo_ids, &card.title)?;
+    let memory_id = args.memory_id.clone();
+    let reel = on_own_connection(&state, move |conn| {
+        let today = Local::now().date_naive();
+        let card = smriti::services::memories::generate_for_today_cached(conn, today)
+            .map_err(|s| CommandError::internal(format!("memories: {s}")))?
+            .into_iter()
+            .find(|c| c.id == memory_id)
+            .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
+        Ok(smriti::services::reel::build(
+            conn,
+            &card.photo_ids,
+            &card.title,
+        )?)
+    })
+    .await?;
     Ok(StoryDto {
         title: reel.title,
         subtitle: reel.subtitle,

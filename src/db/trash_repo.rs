@@ -10,6 +10,8 @@ pub struct TrashedPhotoRecord {
     pub trashed_at: String,
     pub file_size: Option<i64>,
     pub thumbnail_path: Option<String>,
+    /// "photo" or "video".
+    pub media_type: String,
 }
 
 /// Trash repository.
@@ -41,7 +43,8 @@ impl<'a> TrashRepo<'a> {
                 t.trashed_at,
                 p.file_size,
                 p.date_taken,
-                p.thumbnail_path
+                p.thumbnail_path,
+                p.media_type
             FROM trash t
             JOIN photos p ON t.photo_id = p.id
             ORDER BY t.trashed_at DESC, t.photo_id DESC
@@ -55,7 +58,8 @@ impl<'a> TrashRepo<'a> {
                 t.trashed_at,
                 p.file_size,
                 p.date_taken,
-                p.thumbnail_path
+                p.thumbnail_path,
+                p.media_type
             FROM trash t
             JOIN photos p ON t.photo_id = p.id
             WHERE t.trashed_at < ?1
@@ -94,7 +98,8 @@ impl<'a> TrashRepo<'a> {
                 t.trashed_at,
                 p.file_size,
                 p.date_taken,
-                p.thumbnail_path
+                p.thumbnail_path,
+                p.media_type
             FROM trash t
             JOIN photos p ON t.photo_id = p.id
             ORDER BY t.trashed_at DESC
@@ -108,6 +113,7 @@ impl<'a> TrashRepo<'a> {
                 trashed_at: row.get(3)?,
                 file_size: row.get(4)?,
                 thumbnail_path: row.get(6)?,
+                media_type: row.get(7)?,
             })
         })?;
 
@@ -126,6 +132,7 @@ fn trash_row(row: &rusqlite::Row<'_>) -> SqliteResult<TrashedPhotoRecord> {
         trashed_at: row.get(3)?,
         file_size: row.get(4)?,
         thumbnail_path: row.get(6)?,
+        media_type: row.get(7)?,
     })
 }
 
@@ -142,7 +149,8 @@ mod tests {
                 id INTEGER PRIMARY KEY,
                 file_size INTEGER,
                 date_taken TEXT,
-                thumbnail_path TEXT
+                thumbnail_path TEXT,
+                media_type TEXT NOT NULL DEFAULT 'photo'
             );
             CREATE TABLE trash (
                 id INTEGER PRIMARY KEY,

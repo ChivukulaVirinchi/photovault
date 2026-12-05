@@ -2,7 +2,7 @@
 ///
 /// Three flavours:
 ///   - info / success / error: text-only, auto-dismiss in ~3.5s.
-///   - undoable: text + Undo button; auto-dismiss in 6s; on click,
+///   - undoable: text + Undo button; auto-dismiss in 10s; on click,
 ///     `onUndo` runs and the toast disappears immediately.
 
 export type ToastKind = "info" | "success" | "error" | "undo";
@@ -25,7 +25,8 @@ class ToastStore {
 
   show(opts: { kind?: ToastKind; message: string; durationMs?: number; onUndo?: () => void | Promise<void> }) {
     const kind = opts.kind ?? "info";
-    const duration = opts.durationMs ?? (kind === "undo" ? 6000 : 3500);
+    // Undo stays long enough to notice a slip and reach the button.
+    const duration = opts.durationMs ?? (kind === "undo" ? 10000 : 3500);
     const id = this.nextId++;
     const t: Toast = {
       id,

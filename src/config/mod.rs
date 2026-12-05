@@ -110,6 +110,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub local_caches: std::collections::HashMap<String, std::path::PathBuf>,
 
+    /// Libraries on external drives whose caches the user chose to keep in
+    /// the library. Others on external drives get theirs moved to this
+    /// computer automatically, once.
+    #[serde(default)]
+    pub caches_kept_in_library: std::collections::HashSet<String>,
+
     /// Version of config migrations applied. Bumped each time a default
     /// changes and existing installs need a one-time pick-up.
     #[serde(default)]
@@ -249,6 +255,7 @@ impl Default for AppConfig {
             geonames_warning_seen: false,
             thumbnail_cache_gb: default_thumbnail_cache_gb(),
             local_caches: Default::default(),
+            caches_kept_in_library: Default::default(),
             config_version: 4,
             face_embedder_model: default_face_embedder_model(),
             assistant_enabled: false,

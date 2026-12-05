@@ -374,7 +374,10 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              (SELECT count(*) || ':' || ifnull(max(id), 0) || ':' || total(is_trashed) || ':'
                      || total(is_favorite) || ':' || count(location_city) || ':' || count(date_taken)
               FROM photos)
-             || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) || ':' || total(cluster_id) FROM faces)
+             -- Only faces that belong to someone shape memories. Counting
+             -- every face made each one found mid-scan rebuild them all.
+             || '|' || (SELECT count(*) || ':' || total(cluster_id) || ':' || total(id)
+                        FROM faces WHERE cluster_id IS NOT NULL)
              || '|' || (SELECT ifnull(group_concat(id || '=' || name), '') FROM face_clusters
                         WHERE name IS NOT NULL)
              || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)

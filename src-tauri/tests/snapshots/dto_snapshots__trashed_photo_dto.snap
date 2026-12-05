@@ -7,5 +7,6 @@ expression: dto
   "original_path": "photos/a.jpg",
   "trashed_at": "2024-01-14T00:00:00Z",
   "file_size": 1024,
-  "thumbnail_path": ".photovault/thumbnails/a.jpg"
+  "thumbnail_path": ".photovault/thumbnails/a.jpg",
+  "media_type": "video"
 }

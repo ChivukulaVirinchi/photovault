@@ -1861,9 +1861,53 @@ pub(crate) async fn run_post_scan_pipeline(
 
     // Existing post-scan detections (duplicates, bursts). They are
     // idempotent, but each is a full-library pass — only worth running
-    // when the scan actually found new files.
-    if scan_inserted > 0 {
+    // when the scan found new files, or when this library has never had
+    // them (or had them with an older fingerprint), so Duplicates and
+    // Bursts aren't empty until the user thinks to press Scan.
+    let outdated = {
+        let guard = db.lock().await;
+        detection_outdated(&guard.conn)
+    };
+    if scan_inserted > 0 || outdated {
         run_post_scan_detection(app.clone(), drive_root, db.clone()).await;
+    }
+    if library_is_still_open(&app, &db).await {
+        super::cache_location::keep_local_if_external(&app).await;
+    }
+}
+
+/// Bumped when the automatic duplicate/burst detection changes enough
+/// that every library should run it again once.
+const DETECTION_VERSION: &str = "3";
+
+/// Whether the automatic detections are missing or stale. Clears
+/// fingerprints from an older hash (and their unreviewed groups) on the way.
+fn detection_outdated(conn: &rusqlite::Connection) -> bool {
+    if let Err(e) =
+        smriti::services::duplicate_detector::DuplicateDetector::ensure_phash_version(conn)
+    {
+        tracing::warn!("post-scan: fingerprint version check failed: {e}");
+    }
+    conn.query_row(
+        "SELECT value FROM library_meta WHERE key = 'detection.version'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .map_or(true, |v| v != DETECTION_VERSION)
+}
+
+fn mark_detection_current(drive_root: &std::path::Path) {
+    let result =
+        smriti::db::open_secondary(&smriti::db::db_path_for(drive_root)).and_then(|conn| {
+            conn.execute(
+                "INSERT INTO library_meta (key, value) VALUES ('detection.version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [DETECTION_VERSION],
+            )
+            .map_err(Into::into)
+        });
+    if let Err(e) = result {
+        tracing::warn!("post-scan: couldn't record detection version: {e}");
     }
 }
 
@@ -2088,6 +2132,10 @@ async fn run_post_scan_detection(
         );
         jobs::finish_job(&state, &job_id).await;
         tracing::info!("post-scan: {} burst groups", groups);
+        if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let root = drive_root.clone();
+            let _ = tokio::task::spawn_blocking(move || mark_detection_current(&root)).await;
+        }
     }
 }
 

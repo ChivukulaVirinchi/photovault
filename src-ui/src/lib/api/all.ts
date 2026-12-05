@@ -539,6 +539,7 @@ export const trash = {
         trashed_at: string;
         file_size: number | null;
         thumbnail_path: string | null;
+        media_type?: "photo" | "video";
       }>
     >("trash_list", { cursor, limit }),
   stats: () =>

@@ -272,10 +272,23 @@ fn interrupted_deletion_recovers_using_database_commit_state() {
 }
 
 #[test]
-fn duplicate_grouping_preserves_equal_hashes_and_transitive_matches() {
+fn duplicate_grouping_keeps_equal_hashes_and_close_matches_only() {
     let (dir, db) = library();
     db.conn.execute("DELETE FROM photos", []).unwrap();
-    for (index, hash) in [0_i64, 0, 0, 15, 255, 65535].into_iter().enumerate() {
+    // A real-looking fingerprint (half its bits set), three exact copies,
+    // two close variants, and one unrelated photo 16 bits away.
+    let base: i64 = 0x00FF_00FF_00FF_00FF;
+    // Fingerprints made by the current hasher, so they aren't reset.
+    db.conn
+        .execute(
+            "INSERT INTO library_meta(key, value) VALUES('phash.version', ?1)",
+            [smriti::services::duplicate_detector::PHASH_VERSION],
+        )
+        .unwrap();
+    for (index, hash) in [base, base, base, base ^ 0b1, base ^ 0b11, base ^ 0xFFFF]
+        .into_iter()
+        .enumerate()
+    {
         db.conn.execute("INSERT INTO photos(id,file_path,file_name,file_hash,file_size,phash) VALUES(?1,?2,?2,?2,8,?3)", rusqlite::params![index as i64 + 1, format!("{index}.jpg"), hash]).unwrap();
     }
     let groups =

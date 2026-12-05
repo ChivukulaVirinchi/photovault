@@ -158,6 +158,7 @@ class JobsStore {
     }
     const next = new Map(this.jobs);
     const prev = next.get(id);
+    recordRate(id, processed, complete || isError);
     const route =
       p.embedder_route === "bridge" || p.embedder_route === "local"
         ? p.embedder_route
@@ -396,11 +397,39 @@ function jobPriority(j: Job): number {
   return 0;
 }
 
-/// Compute a rough ETA in ms based on processed/total + elapsed_ms.
-/// Returns null if total is unknown or processed is 0.
+/// Recent (time, processed) samples per job, for an ETA that follows the
+/// current pace. The whole-run average counts slow starts (loading models,
+/// a busy disk) forever, so its estimate kept growing as a run went on.
+const rateSamples = new Map<string, Array<[number, number]>>();
+const RATE_WINDOW_MS = 120_000;
+
+function recordRate(id: string, processed: number, done: boolean) {
+  if (done) {
+    rateSamples.delete(id);
+    return;
+  }
+  const now = Date.now();
+  const samples = rateSamples.get(id) ?? [];
+  const last = samples[samples.length - 1];
+  if (!last || last[1] !== processed) samples.push([now, processed]);
+  while (samples.length > 2 && now - samples[0][0] > RATE_WINDOW_MS) samples.shift();
+  rateSamples.set(id, samples);
+}
+
+/// Estimated time left, in ms: from the pace over the last two minutes
+/// once there's enough of it, otherwise from the run so far. Returns null
+/// if total is unknown or nothing is done yet.
 export function etaMs(j: Job): number | null {
   if (j.total == null || j.total <= 0 || j.processed <= 0) return null;
   const remaining = Math.max(0, j.total - j.processed);
+  const samples = rateSamples.get(j.id);
+  if (samples && samples.length >= 3) {
+    const [t0, p0] = samples[0];
+    const [t1, p1] = samples[samples.length - 1];
+    if (t1 - t0 >= 20_000 && p1 > p0) {
+      return Math.round(((t1 - t0) / (p1 - p0)) * remaining);
+    }
+  }
   return Math.round((j.elapsed_ms / j.processed) * remaining);
 }
 

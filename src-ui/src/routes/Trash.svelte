@@ -1,6 +1,7 @@
 <script lang="ts">
   import { countOf, formatBytes } from "../lib/format";
   import { onMount } from "svelte";
+  import Play from "lucide-svelte/icons/play";
   import { commandErrorMessage } from "../lib/api";
   import { trash } from "../lib/api/all";
   import { libraryStore } from "../lib/stores/library.svelte";
@@ -238,12 +239,19 @@
           use:thumbnailOnVisible={{
             id: t.photo_id,
             thumbnailPath: t.thumbnail_path,
+            mediaType: t.media_type === "video" ? "video" : "photo",
             onReady: (path) => patchThumbnail(t.photo_id, path),
           }}
           onclick={() => toggle(t.photo_id)}
         >
           {#if t.thumbnail_path}
             <img src={thumbUrl(libraryStore.driveRoot, t.thumbnail_path) ?? ""} alt="" loading="lazy" />
+          {:else}
+            <!-- Never a blank square: what's in the trash must be recognisable before Empty. -->
+            <span class="no-preview">{t.original_path.split(/[\\/]/).pop()}</span>
+          {/if}
+          {#if t.media_type === "video"}
+            <span class="video-mark" title="Video"><Play size={12} strokeWidth={2.4} fill="currentColor" /></span>
           {/if}
           <span class="check" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
@@ -285,6 +293,29 @@
   .trash-cell.sel { box-shadow: inset 0 0 0 3px var(--accent); }
   .trash-cell > img { opacity: 0.55; transition: opacity var(--t-fast) var(--ease); }
   .trash-cell.sel > img { opacity: 1; }
+  .no-preview {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--s-2);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    word-break: break-all;
+    text-align: center;
+  }
+  .video-mark {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    color: white;
+    background: rgb(0 0 0 / 0.55);
+  }
   .check {
     position: absolute;
     top: 8px;

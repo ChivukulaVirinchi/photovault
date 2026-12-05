@@ -587,6 +587,7 @@ fn trashed_photo_dto() {
         trashed_at: "2024-01-14T00:00:00Z".into(),
         file_size: Some(1024),
         thumbnail_path: Some(".photovault/thumbnails/a.jpg".into()),
+        media_type: "video".into(),
     };
     let dto: TrashedPhotoDto = trashed.into();
     assert_json_snapshot!(dto);

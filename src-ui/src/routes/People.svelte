@@ -118,8 +118,6 @@
   let lastSeenJob = $state<string | null>(null);
   let refreshInFlight = false;
   let refreshDirty = false;
-  // Track last seen faces_found for the "new faces" toast
-  let lastFacesFound = $state(0);
 
   // Live state from the global jobs store. The job runs in tokio::spawn
   // and is independent of this component's lifecycle, so reading from
@@ -276,16 +274,8 @@
     }
   });
 
-  // Toast when new faces are found during a running job
-  $effect(() => {
-    if (facesJob?.status !== "running") return;
-    const currentFound = facesJob?.faces_found ?? 0;
-    if (currentFound > lastFacesFound) {
-      const diff = currentFound - lastFacesFound;
-      lastFacesFound = currentFound;
-      toasts.success(`+${diff.toLocaleString()} new face${diff === 1 ? "" : "s"} found`);
-    }
-  });
+  // New faces show live in the header while a run is going; a toast per
+  // batch only buried other messages.
 
   onMount(() => {
     mounted = true;
@@ -321,7 +311,7 @@
     <span class="run-status mono">
       {facesJob.processed.toLocaleString()}{facesJob.total ? ` / ${facesJob.total.toLocaleString()}` : ""}
       <span class="muted">·</span>
-      {(facesJob.faces_found ?? 0).toLocaleString()} face{(facesJob.faces_found ?? 0) === 1 ? "" : "s"}
+      {(facesJob.faces_found ?? 0).toLocaleString()} new face{(facesJob.faces_found ?? 0) === 1 ? "" : "s"}
     </span>
     <button class="ghost" disabled>Finding…</button>
   {:else}

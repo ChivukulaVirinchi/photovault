@@ -791,6 +791,7 @@ pub struct TrashedPhotoDto {
     pub trashed_at: String,
     pub file_size: Option<i64>,
     pub thumbnail_path: Option<String>,
+    pub media_type: String,
 }
 
 impl From<TrashedPhotoRecord> for TrashedPhotoDto {
@@ -801,6 +802,7 @@ impl From<TrashedPhotoRecord> for TrashedPhotoDto {
             trashed_at: t.trashed_at,
             file_size: t.file_size,
             thumbnail_path: t.thumbnail_path,
+            media_type: t.media_type,
         }
     }
 }

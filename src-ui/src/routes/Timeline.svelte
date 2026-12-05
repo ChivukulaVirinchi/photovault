@@ -908,11 +908,33 @@
     if (z === zoom) return;
     const oldIdx = ZOOM_ORDER.indexOf(zoom);
     const newIdx = ZOOM_ORDER.indexOf(z);
+    // Stay on the same moment: the photo a third of the way down the
+    // view is centred again once the rows are laid out for the new zoom.
+    const anchorId = photoNearViewportFocus();
     zoomDir = newIdx > oldIdx ? "in" : "out";
     zoom = z;
     saveTimelineCache();
     if (zoomTimer) clearTimeout(zoomTimer);
     zoomTimer = setTimeout(() => (zoomDir = null), 320);
+    if (anchorId != null) {
+      void tick().then(() => {
+        if (mounted) scrollPhotoIdIntoView(anchorId);
+      });
+    }
+  }
+
+  /// The first photo in the row a third of the way down the viewport.
+  function photoNearViewportFocus(): number | null {
+    if (!scrollEl) return null;
+    const focusY = scrollEl.scrollTop + containerH / 3;
+    let best: number | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.kind !== "photos" || row.photos.length === 0) continue;
+      if ((v.offsets[i] ?? 0) > focusY) return best ?? row.photos[0].id;
+      best = row.photos[0].id;
+    }
+    return best;
   }
 
   // ----------- selection -----------
