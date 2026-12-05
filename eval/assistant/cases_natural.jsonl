@@ -25,14 +25,14 @@
 {"id": "n024", "request": "Ravi Priya and Asha together", "plan": {"do": "search", "people": ["Ravi", "Priya", "Asha"]}}
 {"id": "n025", "request": "put together an album of Amma in Goa", "plan": {"do": "album", "people": ["Amma"], "place": "Goa"}}
 {"id": "n026", "request": "new album with all the Tokyo photos", "plan": {"do": "album", "place": "Tokyo"}}
-{"id": "n027", "request": "make me an album called Paris Days with photos from Paris", "plan": {"do": "album", "place": "Paris", "album": "Paris Days"}}
+{"id": "n027", "request": "make me an album called Paris Days with photos from Paris", "plan": {"do": "album", "place": "Paris", "title": "Paris Days"}}
 {"id": "n028", "request": "can you make an album of Ravi from 2021", "plan": {"do": "album", "people": ["Ravi"], "when": "2021"}}
 {"id": "n029", "request": "album of snow photos", "plan": {"do": "album", "what": "snow"}}
 {"id": "n030", "request": "create an album for Diwali 2022", "plan": {"do": "album", "when": "Diwali 2022"}}
 {"id": "n031", "request": "save Priya's Bern photos as an album", "plan": {"do": "album", "people": ["Priya"], "place": "Bern"}}
-{"id": "n032", "request": "add the Goa sunset photos to the Family album", "plan": {"do": "add_to_album", "place": "Goa", "what": "sunset", "album": "Family"}}
-{"id": "n033", "request": "put Nanna's pics into the Family album", "plan": {"do": "add_to_album", "people": ["Nanna"], "album": "Family"}}
-{"id": "n034", "request": "add Asha in Goa to the Goa 2019 album", "plan": {"do": "add_to_album", "people": ["Asha"], "place": "Goa", "album": "Goa 2019"}}
+{"id": "n032", "request": "add the Goa sunset photos to the Family album", "plan": {"do": "add_to_album", "place": "Goa", "what": "sunset", "title": "Family"}}
+{"id": "n033", "request": "put Nanna's pics into the Family album", "plan": {"do": "add_to_album", "people": ["Nanna"], "title": "Family"}}
+{"id": "n034", "request": "add Asha in Goa to the Goa 2019 album", "plan": {"do": "add_to_album", "people": ["Asha"], "place": "Goa", "title": "Goa 2019"}}
 {"id": "n035", "request": "my phone is full of screenshots, get rid of them", "plan": {"do": "cleanup", "junk": "screenshot"}}
 {"id": "n036", "request": "clear out the junk", "plan": {"do": "cleanup"}}
 {"id": "n037", "request": "delete all those bills and receipts", "plan": {"do": "cleanup", "junk": "document"}}

@@ -81,7 +81,16 @@ def setup():
        "peft==0.21.3", "datasets", "accelerate", "gguf")
     # Qwen3.5's linear-attention layers are many times slower without these
     # GPU kernels; pure Triton, nothing to compile.
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pin, "flash-linear-attention"])
+    # Its Triton kernels need more shared memory than a T4 has (they crash
+    # mid-backward there), so it's for Ampere and newer only; the standard
+    # PyTorch path trains fine, just slower.
+    capability = subprocess.run(
+        [sys.executable, "-c", "import torch; print(torch.cuda.get_device_capability()[0] "
+         "if torch.cuda.is_available() else 0)"], capture_output=True, text=True).stdout.strip()
+    if capability.isdigit() and int(capability) >= 8:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pin, "flash-linear-attention"])
+    else:
+        subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "flash-linear-attention", "fla-core"])
     gpu_report("after installs")
     import torch
     if not torch.cuda.is_available():
@@ -199,7 +208,7 @@ def plan_ok(want, got):
         return False
     if want.get("what") and norm(want["what"]).split()[-1] not in norm(got.get("what")):
         return False
-    return not want.get("album") or norm(want["album"]) == norm(got.get("album"))
+    return not want.get("title") or norm(want["title"]) == norm(got.get("title"))
 
 
 def test(gguf, cases, spec, port=8099):
@@ -250,6 +259,8 @@ def main():
     ap.add_argument("--spec", default=kaggle_input("tools.json"))
     ap.add_argument("--natural", default=kaggle_input("cases_natural.jsonl"),
                     help="hand-written requests in natural words, also never trained on")
+    ap.add_argument("--natural2", default=kaggle_input("cases_natural2.jsonl"),
+                    help="a third set, written before the training data it is scored against")
     ap.add_argument("--no-baseline", action="store_true", help="skip scoring the untrained bases")
     ap.add_argument("--out-dir", default="/kaggle/working")
     ap.add_argument("--only", type=int, default=None, help="train just this candidate")
@@ -276,13 +287,21 @@ def main():
         with open(args.natural, encoding="utf-8") as f:
             natural = [json.loads(line) for line in f if line.strip()]
 
+    natural2 = []
+    if args.natural2:
+        with open(args.natural2, encoding="utf-8") as f:
+            natural2 = [json.loads(line) for line in f if line.strip()]
+
     def score_both(gguf):
         score = test(gguf, cases, spec)
-        if natural:
-            nat = test(gguf, natural, spec, port=8098)
-            score["natural_accuracy"] = nat["accuracy"]
-            score["natural_misses"] = nat["misses"]
-        score["overall"] = (score["accuracy"] + score.get("natural_accuracy", score["accuracy"])) / 2
+        accs = [score["accuracy"]]
+        for key, extra, port in (("natural", natural, 8098), ("natural2", natural2, 8097)):
+            if extra:
+                got = test(gguf, extra, spec, port=port)
+                score[f"{key}_accuracy"] = got["accuracy"]
+                score[f"{key}_misses"] = got["misses"]
+                accs.append(got["accuracy"])
+        score["overall"] = sum(accs) / len(accs)
         return score
 
     candidates = [CANDIDATES[args.only]] if args.only is not None else CANDIDATES

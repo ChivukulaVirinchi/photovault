@@ -299,9 +299,11 @@
     padding: 0 10vw;
     text-align: center;
   }
+  /* The player is always dark: its words stay light in either app theme. */
   .title-card h1,
   .end-card h2 {
     margin: 0;
+    color: #f4f1ea;
     font-family: var(--font-display);
     font-weight: 400;
     font-size: clamp(2rem, 4.6vw, 4.2rem);
@@ -319,9 +321,9 @@
   }
   .chapter-card p {
     margin: 0;
+    color: rgba(244, 241, 234, 0.88);
     font-family: var(--font-display);
     font-size: clamp(1.2rem, 2.2vw, 1.9rem);
-    color: rgba(244, 241, 234, 0.88);
     animation: rise 1200ms var(--ease-out, ease-out) both;
   }
   @keyframes rise {

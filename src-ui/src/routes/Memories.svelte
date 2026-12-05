@@ -215,7 +215,11 @@
           }}
         >
           {#if c.hero_thumbnail_path}
-            <img src={thumbUrl(libraryStore.driveRoot, c.hero_thumbnail_path) ?? ""} alt="" />
+            <img
+              src={thumbUrl(libraryStore.driveRoot, c.hero_thumbnail_path) ?? ""}
+              alt=""
+              style={c.hero_focus ? `object-position: ${c.hero_focus[0] * 100}% ${c.hero_focus[1] * 100}%` : undefined}
+            />
           {/if}
           <div class="overlay">
             <div class="caption">

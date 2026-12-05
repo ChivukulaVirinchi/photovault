@@ -221,15 +221,74 @@ jobs:
           name: smriti-assets
           path: Smriti-*.zip
 
+  # The on-device Assistant, one pack per OS: llama.cpp's server (pinned
+  # release) and the planner model trained in eval/assistant. Skipped, not
+  # failed, while no model is published at PLANNER_URL.
+  assistant-pack:
+    name: Build Assistant packs
+    runs-on: ubuntu-24.04
+    env:
+      LLAMA_TAG: b12909
+      PLANNER_URL: https://github.com/ChivukulaVirinchi/photovault/releases/download/assistant-model-v1/smriti-planner-q4_k_m.gguf
+    steps:
+      - name: Build packs
+        run: |
+          set -euo pipefail
+          if ! curl -fsSL --retry 6 --retry-delay 2 -o model.gguf "$PLANNER_URL"; then
+            echo "::warning::No planner model at $PLANNER_URL; Assistant packs skipped."
+            exit 0
+          fi
+          test "$(head -c 4 model.gguf)" = "GGUF"
+          base="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin"
+          for os in Windows macOS Linux; do
+            case "$os" in
+              Windows) url="$base-win-cpu-x64.zip"; server=llama-server.exe ;;
+              macOS)   url="$base-macos-arm64.tar.gz"; server=llama-server ;;
+              Linux)   url="$base-ubuntu-x64.tar.gz"; server=llama-server ;;
+            esac
+            rm -rf unpack "pack-$os" && mkdir -p unpack "pack-$os/assistant"
+            curl -fsSL --retry 6 --retry-delay 2 -o "llama-$os" "$url"
+            case "$url" in
+              *.zip) unzip -q "llama-$os" -d unpack ;;
+              *)     tar -xzf "llama-$os" -C unpack ;;
+            esac
+            found="$(find unpack -name "$server" -type f | head -1)"
+            test -n "$found"
+            # The server and the libraries beside it.
+            dir="$(dirname "$found")"
+            for f in "$dir"/*; do
+              case "$(basename "$f")" in
+                "$server"|*.dll|*.so|*.so.*|*.dylib) cp -P "$f" "pack-$os/assistant/" ;;
+              esac
+            done
+            lic="$(find unpack -maxdepth 3 -iname 'LICENSE*' -type f | head -1)"
+            if [ -n "$lic" ]; then cp "$lic" "pack-$os/assistant/LICENSE-llama.cpp"; fi
+            cp model.gguf "pack-$os/assistant/model.gguf"
+            {
+              echo "Smriti's on-device Assistant."
+              echo "llama-server: llama.cpp ${LLAMA_TAG} (MIT, see LICENSE-llama.cpp)."
+              echo "model.gguf: Qwen3.5-0.8B (Apache-2.0), fine-tuned by Smriti to write search plans."
+            } > "pack-$os/assistant/README.txt"
+            chmod +x "pack-$os/assistant/$server"
+            (cd "pack-$os" && zip -qr "../Smriti-Assistant-$os.zip" assistant)
+          done
+          ls -l Smriti-Assistant-*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smriti-assistant
+          path: Smriti-Assistant-*.zip
+          if-no-files-found: ignore
+
   release:
     name: Attach asset pack to release
-    needs: [build, assets-pack]
+    needs: [build, assets-pack, assistant-pack]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: smriti-assets
+          pattern: smriti-*
+          merge-multiple: true
       - name: Upload asset pack to release
         uses: softprops/action-gh-release@v2
         with:

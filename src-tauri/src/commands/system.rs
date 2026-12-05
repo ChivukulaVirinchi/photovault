@@ -23,6 +23,8 @@ pub struct AssetSetupStatus {
     faces: bool,
     visual: bool,
     places: bool,
+    /// The on-device Assistant (optional, never part of "all").
+    assistant: bool,
 }
 
 #[tauri::command]
@@ -34,6 +36,7 @@ pub async fn system_asset_setup_status() -> CommandResult<AssetSetupStatus> {
             visual: !AssetFeature::Visual.needs_pack(&health)
                 && smriti::services::semantic::SemanticSearchService::model_assets_installed(),
             places: !AssetFeature::Places.needs_pack(&health),
+            assistant: smriti::bootstrap::assistant_installed(),
         }
     })
     .await
@@ -48,7 +51,15 @@ pub async fn system_asset_download_size(args: AssetSetupArgs) -> CommandResult<u
     let pack = if args.feature.needs_pack(&health) {
         smriti::bootstrap::asset_download_source(args.feature)
             .await
-            .map_err(|message| CommandError::Internal { message })?
+            .map_err(|message| {
+                // Say plainly that the Assistant isn't published yet,
+                // rather than "something went wrong".
+                if args.feature == AssetFeature::Assistant {
+                    CommandError::MlUnavailable { reason: message }
+                } else {
+                    CommandError::Internal { message }
+                }
+            })?
             .1
     } else {
         0

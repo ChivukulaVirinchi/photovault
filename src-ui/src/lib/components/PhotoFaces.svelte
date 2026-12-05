@@ -230,6 +230,7 @@
           class:unknown={f.person_id === null}
           class:selected={selected === f.face_id}
           class:dim={selected !== null && selected !== f.face_id}
+          class:low={f.bbox[1] + f.bbox[3] > 0.9}
           style={boxStyle(f.bbox)}
           onclick={() => (selected = selected === f.face_id ? null : f.face_id)}
           aria-label={label(f)}
@@ -388,6 +389,8 @@
     pointer-events: none;
   }
   .face.selected .name { display: none; }
+  /* No room under a face at the photo's bottom edge: the name goes inside. */
+  .face.low .name { top: auto; bottom: 6px; }
   .card {
     position: absolute;
     transform: translate(-50%, 10px);
@@ -463,7 +466,8 @@
   .bar {
     position: absolute;
     left: 50%;
-    bottom: var(--s-4);
+    /* Top, so it never sits under the Undo toasts at the bottom. */
+    top: var(--s-4);
     transform: translateX(-50%);
     display: flex;
     align-items: center;

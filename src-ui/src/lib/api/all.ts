@@ -391,6 +391,8 @@ export interface MemoryCard {
   hero_thumbnail_path: string | null;
   photo_count: number;
   photo_ids: number[];
+  /** The cover's main face as [x, y] fractions, for framing it. */
+  hero_focus?: [number, number] | null;
 }
 
 export const memories = {
@@ -722,9 +724,9 @@ export interface UpdateStatus {
 
 export const systemEx = {
   assetsInventory: () => call<AssetInventory>("system_assets_inventory"),
-    assetSetupStatus: () => call<{ faces: boolean; visual: boolean; places: boolean }>("system_asset_setup_status"),
-    assetDownloadSize: (feature: "all" | "faces" | "visual" | "places") => call<number>("system_asset_download_size", { feature }),
-    installAssets: (feature: "all" | "faces" | "visual" | "places" = "all") => call<JobIdDto>("system_install_assets", { feature }),
+    assetSetupStatus: () => call<{ faces: boolean; visual: boolean; places: boolean; assistant: boolean }>("system_asset_setup_status"),
+    assetDownloadSize: (feature: "all" | "faces" | "visual" | "places" | "assistant") => call<number>("system_asset_download_size", { feature }),
+    installAssets: (feature: "all" | "faces" | "visual" | "places" | "assistant" = "all") => call<JobIdDto>("system_install_assets", { feature }),
   openInExplorer: (photoId: number) =>
     call<null>("system_open_in_explorer", { photo_id: photoId }),
   openPath: (path: string) => call<null>("system_open_path", { path }),

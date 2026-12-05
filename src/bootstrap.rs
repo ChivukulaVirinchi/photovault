@@ -34,11 +34,15 @@ pub enum AssetFeature {
     Faces,
     Visual,
     Places,
+    /// The on-device Assistant: llama.cpp's server and the planner model.
+    /// Optional and large, so never part of "All".
+    Assistant,
 }
 
 impl AssetFeature {
     pub fn needs_pack(self, health: &AssetHealth) -> bool {
         match self {
+            Self::Assistant => !assistant_installed(),
             Self::All => health.missing_any(),
             Self::Faces => health.missing_face_models || health.missing_onnx_runtime,
             Self::Visual => health.missing_onnx_runtime,
@@ -52,8 +56,34 @@ impl AssetFeature {
             Self::Faces => "Smriti-Faces.zip",
             Self::Visual => "Smriti-Runtime.zip",
             Self::Places => "Smriti-Places.zip",
+            Self::Assistant => ASSISTANT_ARCHIVE,
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-Windows.zip";
+#[cfg(target_os = "macos")]
+const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-macOS.zip";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-Linux.zip";
+
+#[cfg(windows)]
+const ASSISTANT_SERVER: &str = "llama-server.exe";
+#[cfg(not(windows))]
+const ASSISTANT_SERVER: &str = "llama-server";
+
+/// The Assistant's server and model in `<root>/assistant`.
+fn assistant_installed_in_root(root: &Path) -> bool {
+    let dir = root.join("assistant");
+    dir.join(ASSISTANT_SERVER).is_file() && usable_binary_asset(&dir.join("model.gguf"))
+}
+
+/// Whether the on-device Assistant is installed in any asset root.
+pub fn assistant_installed() -> bool {
+    asset_roots()
+        .iter()
+        .any(|root| assistant_installed_in_root(root))
 }
 
 /// Probe only on an explicit setup surface, never on the startup path.
@@ -69,8 +99,12 @@ pub async fn asset_download_source(feature: AssetFeature) -> Result<(String, u64
         urls.push(ASSET_PACK_URL_DEFAULT.replace("Smriti-Assets.zip", feature.archive_name()));
         urls.push(ASSET_PACK_LATEST_URL.replace("Smriti-Assets.zip", feature.archive_name()));
     }
-    urls.push(asset_pack_url());
-    urls.push(ASSET_PACK_LATEST_URL.to_string());
+    // The combined pack never holds the Assistant: don't quote its size,
+    // or download it, for the Assistant.
+    if feature != AssetFeature::Assistant {
+        urls.push(asset_pack_url());
+        urls.push(ASSET_PACK_LATEST_URL.to_string());
+    }
     for url in urls {
         if let Ok(response) = client.head(&url).send().await {
             if response.status().is_success() {
@@ -85,6 +119,12 @@ pub async fn asset_download_source(feature: AssetFeature) -> Result<(String, u64
                 }
             }
         }
+    }
+    if feature == AssetFeature::Assistant {
+        return Err(
+            "The on-device Assistant isn't available to download yet. Check again after the next update."
+                .into(),
+        );
     }
     Err("Couldn't check the download size. Check your internet connection and retry.".into())
 }
@@ -395,9 +435,13 @@ where
         } else {
             asset_download_source(feature).await?.0
         };
-        let fallback_url = std::env::var("SMRITI_ASSET_PACK_FALLBACK_URL")
-            .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_FALLBACK_URL"))
-            .unwrap_or_else(|_| ASSET_PACK_LATEST_URL.to_string());
+        let fallback_url = if feature == AssetFeature::Assistant {
+            ASSET_PACK_LATEST_URL.replace("Smriti-Assets.zip", feature.archive_name())
+        } else {
+            std::env::var("SMRITI_ASSET_PACK_FALLBACK_URL")
+                .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_FALLBACK_URL"))
+                .unwrap_or_else(|_| ASSET_PACK_LATEST_URL.to_string())
+        };
 
         let download_path = install_parent.join(format!(
             ".smriti-assets-download-{}.zip",
@@ -611,6 +655,10 @@ fn install_downloaded_asset_pack(
                 matches!(feature, AssetFeature::All | AssetFeature::Places)
                     && health.missing_geonames_db,
             ),
+            (
+                "assistant",
+                feature == AssetFeature::Assistant && !assistant_installed(),
+            ),
         ] {
             if needed {
                 merge_asset_tree(&staging.join(directory), &install_root.join(directory))?;
@@ -653,6 +701,20 @@ fn prepare_staged_feature_pack(staging: &Path, feature: AssetFeature) -> Result<
         if cities.is_file() && countries.is_file() {
             crate::db::geonames::build_geonames_db(staging)?;
         }
+    }
+
+    if feature == AssetFeature::Assistant {
+        if !assistant_installed_in_root(staging) {
+            return Err("Downloaded Assistant pack is incomplete.".to_string());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let server = staging.join("assistant").join(ASSISTANT_SERVER);
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Failed marking the Assistant server executable: {e}"))?;
+        }
+        return Ok(());
     }
 
     // Validate this download itself. Looking across all candidate roots could

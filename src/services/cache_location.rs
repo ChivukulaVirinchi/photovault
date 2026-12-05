@@ -145,6 +145,31 @@ fn new_id() -> String {
     out
 }
 
+/// Whether a library is probably on an external or second drive, where
+/// keeping its caches on this computer helps most. Windows: anything but the
+/// drive Windows runs from (USB hard drives often report as "fixed", so the
+/// drive type can't tell). macOS: under /Volumes. Linux: under /media,
+/// /mnt or /run/media.
+pub fn on_external_drive(root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let drive = |p: &str| p.chars().take(2).collect::<String>().to_ascii_uppercase();
+        let root = root.to_string_lossy();
+        root.starts_with(r"\\") || drive(&root) != drive(&system)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        root.starts_with("/Volumes")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        ["/media", "/mnt", "/run/media"]
+            .iter()
+            .any(|p| root.starts_with(p))
+    }
+}
+
 /// Where this computer keeps a library's caches unless the user picks
 /// another folder.
 pub fn default_base(library_id: &str) -> Option<PathBuf> {
@@ -262,6 +287,21 @@ mod tests {
         assert!(!to.path().join("other").exists());
         let again = copy_caches(from.path(), to.path(), &cancel, &mut |_, _| {}).unwrap();
         assert_eq!(again, 0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn only_libraries_off_the_system_drive_count_as_external() {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        assert!(!on_external_drive(&PathBuf::from(format!(
+            "{system}/Users/me/Photos"
+        ))));
+        let other = if system.to_ascii_uppercase().starts_with('Z') {
+            "Y:"
+        } else {
+            "Z:"
+        };
+        assert!(on_external_drive(&PathBuf::from(format!("{other}/Photos"))));
     }
 
     #[test]

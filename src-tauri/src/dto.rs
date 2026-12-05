@@ -558,6 +558,8 @@ pub struct MemoryCardDto {
     pub hero_thumbnail_path: Option<String>,
     pub photo_count: usize,
     pub photo_ids: Vec<i64>,
+    /// The cover's main face as `[x, y]` fractions, for framing it.
+    pub hero_focus: Option<[f32; 2]>,
 }
 
 impl From<MemoryCard> for MemoryCardDto {
@@ -578,6 +580,7 @@ impl From<MemoryCard> for MemoryCardDto {
             hero_thumbnail_path: m.hero_thumbnail_path,
             photo_count: m.photo_count,
             photo_ids: m.photo_ids,
+            hero_focus: m.hero_focus.map(|(x, y)| [x, y]),
         }
     }
 }

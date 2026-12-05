@@ -69,16 +69,7 @@ pub async fn library_cache_location(state: State<'_, AppState>) -> CommandResult
         cache_location::library_id(&db.conn)?
     };
     let folder = cache_location::local_base(&root);
-    let removable = {
-        let root = root.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            smriti::services::drive_detector::DriveDetector::detect()
-                .into_iter()
-                .any(|d| d.is_removable && root.starts_with(&d.path))
-        })
-        .await
-        .unwrap_or(false)
-    };
+    let removable = cache_location::on_external_drive(&root);
     Ok(CacheLocationDto {
         on_this_computer: folder.is_some(),
         folder: folder.map(|f| f.display().to_string()),

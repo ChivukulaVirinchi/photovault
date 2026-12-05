@@ -200,7 +200,7 @@ def judge_plan(want, got):
             return f"{key}={got.get(key)!r}, expected {want.get(key)!r}"
     if want.get("what") and norm(want["what"]).split()[-1] not in norm(got.get("what")):
         return f"what={got.get('what')!r}"
-    if want.get("album") and norm(want["album"]) != norm(got.get("album")):
+    if want.get("title") and norm(want["title"]) != norm(got.get("title")):
         return f"album={got.get('album')!r}"
     return None
 

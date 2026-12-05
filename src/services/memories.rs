@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::services::collage_picks::{self, NOT_SCREENSHOT};
 use crate::services::story;
 use chrono::{Datelike, Duration, NaiveDate};
-use rusqlite::{params, Connection, Result as SqliteResult};
+use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 pub type MemoryId = String;
 
@@ -135,6 +135,9 @@ pub struct MemoryCard {
     pub photo_count: usize,
     pub photo_ids: Vec<i64>,
     pub hide_key: String,
+    /// Where the cover's main face is, as fractions of the photo, so the
+    /// card can frame it instead of cropping it off.
+    pub hero_focus: Option<(f32, f32)>,
 }
 
 impl From<Memory> for MemoryCard {
@@ -148,6 +151,7 @@ impl From<Memory> for MemoryCard {
             hero_thumbnail_path: m.hero_thumbnail_path,
             photo_count: m.photo_ids.len(),
             photo_ids: m.photo_ids,
+            hero_focus: None,
         }
     }
 }
@@ -241,6 +245,7 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
     if all.len() > MAX_CARDS {
         all.truncate(MAX_CARDS);
     }
+    spread_covers(conn, &mut all, &scores).map_err(|e| format!("Cover selection failed: {e}"))?;
 
     // Titles last, so only the cards shown pay for the lookups.
     let home =
@@ -249,7 +254,74 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
         retitle(conn, memory, today, &home);
     }
 
-    Ok(all.into_iter().map(MemoryCard::from).collect())
+    let focus = hero_focus(conn, &all).map_err(|e| format!("Cover focus failed: {e}"))?;
+    Ok(all
+        .into_iter()
+        .map(|m| {
+            let mut card = MemoryCard::from(m);
+            card.hero_focus = focus.get(&card.hero_photo_id).copied();
+            card
+        })
+        .collect())
+}
+
+/// No two cards with the same cover: a memory whose cover a higher card
+/// already shows takes its own best photo not shown yet.
+fn spread_covers(
+    conn: &Connection,
+    memories: &mut [Memory],
+    scores: &HashMap<i64, f32>,
+) -> SqliteResult<()> {
+    let mut used = HashSet::new();
+    for m in memories.iter_mut() {
+        if used.insert(m.hero_photo_id) {
+            continue;
+        }
+        let other = m
+            .photo_ids
+            .iter()
+            .copied()
+            .filter(|id| !used.contains(id))
+            .filter_map(|id| scores.get(&id).map(|s| (id, *s)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        if let Some((id, _)) = other {
+            used.insert(id);
+            m.hero_photo_id = id;
+            m.hero_thumbnail_path = conn
+                .query_row(
+                    "SELECT thumbnail_path FROM photos WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+        }
+    }
+    Ok(())
+}
+
+/// Each cover's largest face centre, as fractions of the photo.
+fn hero_focus(conn: &Connection, memories: &[Memory]) -> SqliteResult<HashMap<i64, (f32, f32)>> {
+    let mut out = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT bbox_x + bbox_width / 2, bbox_y + bbox_height / 2 FROM faces
+         WHERE photo_id = ?1 AND user_confirmed >= 0
+         ORDER BY bbox_width * bbox_height DESC LIMIT 1",
+    )?;
+    for m in memories {
+        if let Some((x, y)) = stmt
+            .query_row([m.hero_photo_id], |r| {
+                Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))
+            })
+            .optional()?
+        {
+            out.insert(
+                m.hero_photo_id,
+                (x.clamp(0.0, 1.0) as f32, y.clamp(0.0, 1.0) as f32),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// Swap a generic title for one that says where or who, when the photos

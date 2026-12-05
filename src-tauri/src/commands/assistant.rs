@@ -443,7 +443,7 @@ do: search (show photos), album (make a new album), add_to_album (add photos to 
 cleanup (remove junk photos), find_junk (show junk photos), chat (anything else). \
 people: names exactly as written. place, when (a date or time as written), what (things seen in the photos), \
 media (video only when asked), junk (screenshot, document, forward, accidental, screen_photo), \
-album (an album name the user gave). Leave out what the user didn't say.";
+title (the album's name, when the user gave one). Leave out what the user didn't say.";
 
 fn plan_schema() -> Value {
     json!({
@@ -456,7 +456,7 @@ fn plan_schema() -> Value {
             "what": {"type": "string"},
             "media": {"enum": ["photo", "video"]},
             "junk": {"enum": ["screenshot", "document", "forward", "accidental", "screen_photo"]},
-            "album": {"type": "string"}
+            "title": {"type": "string"}
         },
         "required": ["do"],
         "additionalProperties": false
@@ -474,6 +474,10 @@ struct Plan {
     what: Option<String>,
     media: Option<String>,
     junk: Option<String>,
+    /// The album's name. Called "title" in the plan so that, with the
+    /// schema's keys in alphabetical order (as the grammar enforces them),
+    /// the model names the album after deciding what to do, not first.
+    #[serde(rename = "title")]
     album: Option<String>,
 }
 

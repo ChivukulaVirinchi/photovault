@@ -49,9 +49,9 @@ def plan_for(request, final, expect):
         plan["junk"] = expect["junk_kind"]
     album = next((a for a in ALBUMS if f"the {a} album" in request), None)
     if final == "add_photos_to_album" and album:
-        plan["album"] = album
+        plan["title"] = album
     if final == "preview_album" and "called " in request:
-        plan["album"] = request.split("called ", 1)[1].split(" with ")[0]
+        plan["title"] = request.split("called ", 1)[1].split(" with ")[0]
     return plan
 
 

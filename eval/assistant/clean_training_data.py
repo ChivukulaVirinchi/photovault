@@ -20,6 +20,7 @@ import make_cases
 import make_training_data as mtd
 
 HERE = Path(__file__).parent
+ORDER = list(json.loads((HERE / "tools.json").read_text(encoding="utf-8"))["plan"]["schema"]["properties"])
 PLACES = sorted(set(make_cases.PLACES) | set(mtd.TRAIN_PLACES), key=len, reverse=True)
 
 
@@ -55,8 +56,11 @@ def main():
                         or f" {p.lower()}?" in low or f" {p.lower()}." in low), None)
             if hit:
                 plan["place"] = hit
-                row["messages"][2]["content"] = json.dumps(plan, separators=(",", ":"))
                 repaired += 1
+        # Keys in the schema's order: the app's JSON grammar enforces it, and a
+        # model trained on another order fights the grammar mid-answer.
+        row["messages"][2]["content"] = json.dumps({k: plan[k] for k in ORDER if k in plan},
+                                                   separators=(",", ":"))
         whole = json.dumps(row, sort_keys=True)
         if whole in seen:
             repeats += 1

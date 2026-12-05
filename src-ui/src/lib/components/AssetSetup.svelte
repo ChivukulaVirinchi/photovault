@@ -8,19 +8,21 @@
   let { feature, dialog = false, onclose = () => {} }: {
     feature: AssetFeature; dialog?: boolean; onclose?: () => void;
   } = $props();
-  const labels = { all: "smart features", faces: "face recognition", visual: "visual search", places: "offline place names" };
+  const labels = { all: "smart features", faces: "face recognition", visual: "visual search", places: "offline place names", assistant: "the on-device Assistant" };
   const descriptions = {
     all: "Find people, search by what’s in a photo, and organise photos by place.",
     faces: "Find and group people in your photos. Existing people remain available.",
     visual: "Search by what’s in a photo. Names, dates, places, and albums already work.",
     places: "Identify towns and countries without an internet connection. Your GPS map already works.",
+    assistant: "Ask for photos, albums and cleanups in your own words. A small model that runs on this computer; nothing you type leaves it.",
   };
   let bytes = $state<number | null>(null);
   let quoteError = $state<string | null>(null);
   let checking = $state(false);
   let mounted = true;
   const ready = $derived(assetSetup.ready && (feature === "all"
-    ? Object.values(assetSetup.ready).every(Boolean) : assetSetup.ready[feature]));
+    ? assetSetup.ready.faces && assetSetup.ready.visual && assetSetup.ready.places
+    : assetSetup.ready[feature]));
   const error = $derived(assetSetup.errors[feature] ?? (!ready ? assetSetup.errors.all : undefined) ?? quoteError);
   const busy = $derived(assetSetup.requesting || jobs.isRunning("assets"));
 

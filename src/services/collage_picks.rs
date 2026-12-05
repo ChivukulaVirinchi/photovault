@@ -790,6 +790,7 @@ mod tests {
             photo_count: ids.len(),
             photo_ids: ids,
             hide_key: format!("day:{id}"),
+            hero_focus: None,
         }
     }
 

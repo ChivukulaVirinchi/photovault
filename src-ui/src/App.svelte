@@ -309,7 +309,7 @@
 
 </script>
 
-{#if libraryStore.isOpen && !assetSetup.introSeen && assetSetup.ready && !Object.values(assetSetup.ready).every(Boolean) && !libraryStore.scanPending && !jobs.isRunning("scan") && !jobs.isRunning("takeout")}
+{#if libraryStore.isOpen && !assetSetup.introSeen && assetSetup.ready && !(assetSetup.ready.faces && assetSetup.ready.visual && assetSetup.ready.places) && !libraryStore.scanPending && !jobs.isRunning("scan") && !jobs.isRunning("takeout")}
   <SmartSetupDialog />
 {/if}
 

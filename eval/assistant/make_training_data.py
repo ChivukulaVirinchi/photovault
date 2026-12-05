@@ -60,7 +60,7 @@ def keeps_meaning(text, plan):
     """Every name, place, date, thing and album in the plan is still there."""
     low = text.lower()
     words = list(plan.get("people", []))
-    words += [plan[k] for k in ("place", "when", "album") if isinstance(plan.get(k), str)]
+    words += [plan[k] for k in ("place", "when", "title") if isinstance(plan.get(k), str)]
     if plan.get("what"):
         words.append(plan["what"].split()[-1])
     return all(w.lower() in low for w in words)

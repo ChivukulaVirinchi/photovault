@@ -4,11 +4,13 @@ import { commandErrorMessage } from "../api";
 import { libraryStore } from "./library.svelte";
 import { jobs } from "./jobs.svelte";
 
-export type AssetFeature = "all" | "faces" | "visual" | "places";
+export type AssetFeature = "all" | "faces" | "visual" | "places" | "assistant";
+/// What "all" sets up. The Assistant is optional and large, so it's asked for on its own.
+const CORE = ["faces", "visual", "places"] as const;
 const INTRO_KEY = "smriti.smart-setup.seen";
 
 class AssetSetupStore {
-  ready = $state<{ faces: boolean; visual: boolean; places: boolean } | null>(null);
+  ready = $state<{ faces: boolean; visual: boolean; places: boolean; assistant: boolean } | null>(null);
   errors = $state<Partial<Record<AssetFeature, string>>>({});
   requesting = $state(false);
   introSeen = $state(localStorage.getItem(INTRO_KEY) === "1");
@@ -17,7 +19,7 @@ class AssetSetupStore {
 
   async refresh() {
     this.ready = await systemEx.assetSetupStatus();
-    if (Object.values(this.ready).every(Boolean)) this.dismissIntro();
+    if (CORE.every((f) => this.ready?.[f])) this.dismissIntro();
   }
 
   async install() {

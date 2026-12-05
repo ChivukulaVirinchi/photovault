@@ -24,12 +24,12 @@
 {"id": "m023", "request": "make an album from our Tokyo trip", "plan": {"do": "album", "place": "Tokyo"}}
 {"id": "m024", "request": "an album of Nanna", "plan": {"do": "album", "people": ["Nanna"]}}
 {"id": "m025", "request": "album with the fireworks photos", "plan": {"do": "album", "what": "fireworks"}}
-{"id": "m026", "request": "make an album called Summer with summer 2018 photos", "plan": {"do": "album", "when": "summer 2018", "album": "Summer"}}
+{"id": "m026", "request": "make an album called Summer with summer 2018 photos", "plan": {"do": "album", "when": "summer 2018", "title": "Summer"}}
 {"id": "m027", "request": "create an album of Priya and Ravi in Paris", "plan": {"do": "album", "people": ["Priya", "Ravi"], "place": "Paris"}}
 {"id": "m028", "request": "turn the Bern snow photos into an album", "plan": {"do": "album", "place": "Bern", "what": "snow"}}
-{"id": "m029", "request": "add Amma's photos to the Family album", "plan": {"do": "add_to_album", "people": ["Amma"], "album": "Family"}}
-{"id": "m030", "request": "add the beach pics to the Goa 2019 album", "plan": {"do": "add_to_album", "what": "beach", "album": "Goa 2019"}}
-{"id": "m031", "request": "put Ravi in Pune into the Family album", "plan": {"do": "add_to_album", "people": ["Ravi"], "place": "Pune", "album": "Family"}}
+{"id": "m029", "request": "add Amma's photos to the Family album", "plan": {"do": "add_to_album", "people": ["Amma"], "title": "Family"}}
+{"id": "m030", "request": "add the beach pics to the Goa 2019 album", "plan": {"do": "add_to_album", "what": "beach", "title": "Goa 2019"}}
+{"id": "m031", "request": "put Ravi in Pune into the Family album", "plan": {"do": "add_to_album", "people": ["Ravi"], "place": "Pune", "title": "Family"}}
 {"id": "m032", "request": "throw out the screenshots", "plan": {"do": "cleanup", "junk": "screenshot"}}
 {"id": "m033", "request": "delete forwarded memes", "plan": {"do": "cleanup", "junk": "forward"}}
 {"id": "m034", "request": "remove photos of receipts", "plan": {"do": "cleanup", "junk": "document"}}

@@ -487,6 +487,7 @@ fn memory_card_dto() {
         photo_count: 3,
         photo_ids: vec![7, 8, 9],
         hide_key: "day:2020-01-01".into(),
+        hero_focus: Some((0.5, 0.25)),
     };
     let dto: MemoryCardDto = card.into();
     assert_json_snapshot!(dto);

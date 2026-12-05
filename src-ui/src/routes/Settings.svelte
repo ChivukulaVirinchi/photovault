@@ -749,7 +749,7 @@
         <span class="label-text">Enable AI features</span>
       </label>
       <p class="hint blurb">
-        Uses an online AI service you set up. Photo search works without it.
+        The Assistant: ask for photos, albums and cleanups in your own words. It runs on this computer, or on an online service you set up. Photo search works without it.
       </p>
     </section>
 
@@ -768,6 +768,9 @@
             <option value="openai_compatible">Online service (OpenAI-compatible)</option>
           </select>
         </label>
+        {#if s.assistant_provider === "local" && s.assistant_enabled && assetSetup.ready && !assetSetup.ready.assistant}
+          <AssetSetup feature="assistant" />
+        {/if}
         {#if s.assistant_provider === "openai_compatible"}
           <label>
             <span class="label-text">Base URL</span>

@@ -228,7 +228,7 @@ fn load(conn: &Connection, ids: &[i64]) -> SqliteResult<Vec<Frame>> {
         let sql = format!(
             "SELECT p.id, p.date_taken, p.location_city, COALESCE(p.is_favorite, FALSE),
                     (SELECT score FROM photo_taste WHERE photo_id = p.id),
-                    (SELECT f.bbox_x + f.bbox_width / 2 || ',' || (f.bbox_y + f.bbox_height / 2)
+                    (SELECT (f.bbox_x + f.bbox_width / 2) || ',' || (f.bbox_y + f.bbox_height / 2)
                        FROM faces f WHERE f.photo_id = p.id AND f.user_confirmed >= 0
                        ORDER BY f.bbox_width * f.bbox_height DESC LIMIT 1),
                     (SELECT COUNT(*) FROM faces f WHERE f.photo_id = p.id AND f.user_confirmed >= 0)
@@ -325,6 +325,41 @@ mod tests {
         );
         assert_eq!(chapter_label(d, Some("Bern"), false, true), "Bern");
         assert_eq!(chapter_label(d, None, true, false), "Saturday, 14 October");
+    }
+
+    #[test]
+    fn a_memory_with_faces_becomes_chapters_with_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_for_drive(dir.path()).unwrap();
+        crate::db::create_schema(&db.conn).unwrap();
+        crate::db::migrations::run_migrations(&db.conn).unwrap();
+        let conn = &db.conn;
+        for (id, day, city) in [
+            (1, "2019-12-05 10:00:00", "Kyoto"),
+            (2, "2019-12-05 11:00:00", "Kyoto"),
+            (3, "2019-12-06 09:00:00", "Osaka"),
+            (4, "2019-12-06 10:00:00", "Osaka"),
+        ] {
+            conn.execute(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, date_taken, location_city)
+                 VALUES (?1, ?2, ?2, ?2, 1, ?3, ?4)",
+                rusqlite::params![id, format!("p{id}.jpg"), day, city],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO faces (photo_id, bbox_x, bbox_y, bbox_width, bbox_height, embedding, confidence)
+             VALUES (2, 0.6, 0.2, 0.2, 0.3, zeroblob(2048), 0.9)",
+            [],
+        )
+        .unwrap();
+        let reel = build(conn, &[1, 2, 3, 4], "A trip").unwrap();
+        assert_eq!(reel.chapters.len(), 2);
+        assert!(reel.chapters[0].label.as_deref().unwrap().contains("Kyoto"));
+        let shot = &reel.chapters[0].shots[1];
+        assert_eq!(shot.photo_id, 2);
+        assert!((shot.focus.0 - 0.7).abs() < 1e-4 && (shot.focus.1 - 0.35).abs() < 1e-4);
+        assert!(reel.subtitle.contains("December 2019"), "{}", reel.subtitle);
     }
 
     #[test]
