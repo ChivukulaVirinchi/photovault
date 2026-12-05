@@ -269,7 +269,8 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
         }
     }
 
-    // 10. Top cities (by photo count)
+    // 10. Cities by photo count. Every one, so "Show all" matches the
+    // city count above it (a cap of 30 read "37 cities ... Show all 30").
     let mut top_locations = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
@@ -280,7 +281,7 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
                AND location_city != ''{}
              GROUP BY location_city, location_country
              ORDER BY cnt DESC
-             LIMIT 30",
+             LIMIT 500",
             yc
         ))?;
         let rows = stmt.query_map([], |row| {

@@ -9,22 +9,53 @@ use crate::state::AppState;
 use crate::thumbnail_upgrade::{upgrade_covers_to_medium, CoverInput};
 use crate::{CommandError, CommandResult};
 
+use std::collections::HashSet;
+
+/// A memory without its clutter. A cover that was clutter moves to the
+/// best photo left; a memory with nothing left is dropped.
+fn without_clutter(
+    conn: &rusqlite::Connection,
+    card: MemoryCardDto,
+    clutter: &HashSet<i64>,
+) -> Option<MemoryCardDto> {
+    let mut card = card;
+    let before = card.photo_ids.len();
+    card.photo_ids.retain(|id| !clutter.contains(id));
+    if card.photo_ids.is_empty() {
+        return None;
+    }
+    card.photo_count = card
+        .photo_count
+        .saturating_sub(before - card.photo_ids.len());
+    if clutter.contains(&card.hero_photo_id) {
+        let cover = smriti::services::album_suggestions::pick_cover(conn, &card.photo_ids)?;
+        let photo = smriti::db::PhotoRepo::new(conn).get_by_id(cover).ok()??;
+        card.hero_photo_id = photo.id;
+        card.hero_thumbnail_path = photo.thumbnail_path;
+        card.hero_focus = None;
+    }
+    Some(card)
+}
+
 /// Run memory work on its own database connection, off the async threads.
 /// It never waits for (or holds) the library's shared connection, so the
-/// rest of the app stays responsive while it builds.
+/// rest of the app stays responsive while it builds. The work also gets
+/// the library's clutter (notes, screenshots, photos of screens) as far as
+/// it's known, to keep out of memories.
 async fn on_own_connection<T: Send + 'static>(
     state: &State<'_, AppState>,
-    work: impl FnOnce(&rusqlite::Connection) -> CommandResult<T> + Send + 'static,
+    work: impl FnOnce(&rusqlite::Connection, &HashSet<i64>) -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
-    let db_path = {
+    let (drive_root, runner) = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        smriti::db::db_path_for(&lib.drive_root)
+        (lib.drive_root.clone(), lib.semantic_runner.clone())
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let conn = smriti::db::open_secondary(&db_path)
+        let conn = smriti::db::open_secondary(&smriti::db::db_path_for(&drive_root))
             .map_err(|e| CommandError::internal(format!("memories: {e}")))?;
-        work(&conn)
+        let clutter = crate::clutter::known(&drive_root, &runner, &conn).unwrap_or_default();
+        work(&conn, &clutter)
     })
     .await
     .map_err(|e| CommandError::internal(format!("memories worker failed: {e}")))?
@@ -95,14 +126,17 @@ pub async fn memories_today(state: State<'_, AppState>) -> CommandResult<Vec<Mem
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         (lib.drive_root.clone(), lib.thumbnails.clone())
     };
-    let (cards, hero_inputs) = on_own_connection(&state, |conn| {
+    let (cards, hero_inputs) = on_own_connection(&state, |conn, clutter| {
         let today = Local::now().date_naive();
         if !smriti::services::memories::library_is_old_enough(conn, today) {
             return Ok((Vec::new(), Vec::new()));
         }
         let cards = smriti::services::memories::generate_for_today_cached(conn, today)
             .map_err(|s| CommandError::internal(format!("memories: {s}")))?;
-        let dtos: Vec<MemoryCardDto> = cards.into_iter().map(Into::into).collect();
+        let dtos: Vec<MemoryCardDto> = cards
+            .into_iter()
+            .filter_map(|c| without_clutter(conn, c.into(), clutter))
+            .collect();
         // Keep the small rendition as an immediate fallback. A medium
         // upgrade is best effort; a failed/slow source must not turn a
         // perfectly usable card into an empty image.
@@ -144,7 +178,7 @@ pub async fn memories_detail(
         (lib.drive_root.clone(), lib.thumbnails.clone())
     };
     let memory_id = args.memory_id.clone();
-    let (mut dto, photos, hero_input) = on_own_connection(&state, move |conn| {
+    let (mut dto, photos, hero_input) = on_own_connection(&state, move |conn, clutter| {
         let today = Local::now().date_naive();
         let cards = smriti::services::memories::generate_for_today_cached(conn, today)
             .map_err(|s| CommandError::internal(format!("memories: {s}")))?;
@@ -152,8 +186,9 @@ pub async fn memories_detail(
             .into_iter()
             .find(|c| c.id == memory_id)
             .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
-        let photos = smriti::db::PhotoRepo::new(conn).get_by_ids(&card.photo_ids)?;
-        let dto: MemoryCardDto = card.into();
+        let dto = without_clutter(conn, card.into(), clutter)
+            .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
+        let photos = smriti::db::PhotoRepo::new(conn).get_by_ids(&dto.photo_ids)?;
         let inputs = collect_hero_inputs(conn, std::slice::from_ref(&dto))?;
         let summaries: Vec<PhotoSummaryDto> = photos.iter().map(PhotoSummaryDto::from).collect();
         Ok((dto, summaries, inputs))
@@ -348,18 +383,25 @@ pub async fn memories_story(
     args: MemoriesDetailArgs,
 ) -> CommandResult<StoryDto> {
     let memory_id = args.memory_id.clone();
-    let reel = on_own_connection(&state, move |conn| {
+    let reel = on_own_connection(&state, move |conn, clutter| {
         let today = Local::now().date_naive();
         let card = smriti::services::memories::generate_for_today_cached(conn, today)
             .map_err(|s| CommandError::internal(format!("memories: {s}")))?
             .into_iter()
             .find(|c| c.id == memory_id)
             .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
-        Ok(smriti::services::reel::build(
-            conn,
-            &card.photo_ids,
-            &card.title,
-        )?)
+        let ids: Vec<i64> = card
+            .photo_ids
+            .iter()
+            .copied()
+            .filter(|id| !clutter.contains(id))
+            .collect();
+        let ids = if ids.is_empty() {
+            card.photo_ids.clone()
+        } else {
+            ids
+        };
+        Ok(smriti::services::reel::build(conn, &ids, &card.title)?)
     })
     .await?;
     Ok(StoryDto {

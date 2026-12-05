@@ -665,15 +665,26 @@ pub async fn albums_export(
 pub async fn albums_suggestions_list(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<AlbumSuggestionDto>> {
-    let (mut suggestions, inputs, drive_root, thumbs) = {
+    let (suggestions, drive_root, thumbs, runner) = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         let db = lib.db.lock().await;
         let repo = AlbumSuggestionRepo::new(&db.conn);
-        let offered: Vec<_> = repo
+        let pending: Vec<_> = repo
             .get_pending()?
             .into_iter()
             .filter(|s| s.seen_count < smriti::db::album_suggestion_repo::MAX_TIMES_SHOWN)
+            .collect();
+        // Not offered (or counted as shown) when an album or an earlier
+        // suggestion already covers the same photos.
+        let repeated = {
+            let ids: Vec<(i64, Vec<i64>)> = pending.iter().map(|s| (s.id, s.photo_ids())).collect();
+            let list: Vec<(i64, &[i64])> = ids.iter().map(|(id, p)| (*id, p.as_slice())).collect();
+            smriti::services::album_suggestions::repeated_suggestions(&db.conn, &list)?
+        };
+        let offered: Vec<_> = pending
+            .into_iter()
+            .filter(|s| !repeated.contains(&s.id))
             .collect();
         // Counted once per app run, however often the strip refreshes.
         static COUNTED: std::sync::Mutex<Option<std::collections::HashSet<i64>>> =
@@ -689,14 +700,55 @@ pub async fn albums_suggestions_list(
         };
         repo.mark_seen(&fresh)?;
         let suggestions: Vec<AlbumSuggestionDto> = offered.into_iter().map(Into::into).collect();
-        let inputs = collect_suggestion_cover_inputs(&db.conn, &suggestions)?;
         (
             suggestions,
-            inputs,
             lib.drive_root.clone(),
             lib.thumbnails.clone(),
+            lib.semantic_runner.clone(),
         )
     };
+
+    // Covers that are clutter (a note, a screenshot, a photo of a screen)
+    // give way to the best other photo, once the clutter is known.
+    let root = drive_root.clone();
+    let (mut suggestions, inputs) = tauri::async_runtime::spawn_blocking(move || {
+        let conn = smriti::db::open_secondary(&smriti::db::db_path_for(&root))?;
+        let mut suggestions = suggestions;
+        let scope: HashSet<i64> = suggestions
+            .iter()
+            .flat_map(|s| s.photo_ids.iter().copied())
+            .collect();
+        let clutter = if scope.is_empty() {
+            Default::default()
+        } else {
+            crate::clutter::known(&root, &runner, &conn).unwrap_or_default()
+        };
+        // Mostly clutter (a page of lecture notes photographed in an hour)
+        // is no moment to keep.
+        suggestions.retain(|s| {
+            let clutter_count = s.photo_ids.iter().filter(|id| clutter.contains(id)).count();
+            clutter_count * 5 < s.photo_ids.len() * 3
+        });
+        let photos = PhotoRepo::new(&conn);
+        for s in &mut suggestions {
+            if !s.cover_photo_id.is_some_and(|id| clutter.contains(&id)) {
+                continue;
+            }
+            let better = smriti::services::album_suggestions::pick_cover_avoiding(
+                &conn,
+                &s.photo_ids,
+                &clutter,
+            );
+            if let Some(photo) = better.and_then(|id| photos.get_by_id(id).ok().flatten()) {
+                s.cover_photo_id = Some(photo.id);
+                s.cover_thumbnail_path = photo.thumbnail_path;
+            }
+        }
+        let inputs = collect_suggestion_cover_inputs(&conn, &suggestions)?;
+        Ok::<_, CommandError>((suggestions, inputs))
+    })
+    .await
+    .map_err(|e| CommandError::internal(format!("album suggestions worker failed: {e}")))??;
 
     let upgrades = upgrade_covers_to_medium(thumbs, drive_root, inputs).await;
     for (idx, path) in upgrades {

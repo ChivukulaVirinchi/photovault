@@ -48,6 +48,12 @@
 
   let list = $state<AlbumDto[]>([]);
   let suggestions = $state<AlbumSuggestionDto[]>([]);
+  /// Your own albums come first; suggestions follow, a few at a time.
+  const SUGGESTIONS_SHOWN = 8;
+  let showAllSuggestions = $state(false);
+  const visibleSuggestions = $derived(
+    showAllSuggestions ? suggestions : suggestions.slice(0, SUGGESTIONS_SHOWN),
+  );
   let creating = $state(false);
   let createBusy = $state(false);
   let detectBusy = $state(false);
@@ -328,40 +334,6 @@
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}
 
 <div class="page" bind:this={pageEl}>
-  {#if suggestions.length > 0}
-    <section class="suggestions">
-      <div class="section-head">
-        <h3 class="section-title">Suggestions</h3>
-        <span class="hint">Ideas from your photos. Keep the ones you like.</span>
-      </div>
-      <div class="suggest-grid">
-        {#each suggestions as s (s.id)}
-          {@const t = splitTitle(s.title)}
-          <button
-            class="suggestion"
-            onclick={() => openPreview(s)}
-            aria-label="Preview suggestion {splitTitle(s.title).title}"
-            use:thumbnailOnVisible={{
-              id: s.cover_photo_id ?? 0,
-              thumbnailPath: s.cover_thumbnail_path,
-              onReady: (path) => s.cover_photo_id != null && patchSuggestionCover(s.cover_photo_id, path),
-            }}
-          >
-            {#if s.cover_thumbnail_path}
-              <img src={thumbUrl(libraryStore.driveRoot, s.cover_thumbnail_path) ?? ""} alt="" />
-            {/if}
-            <div class="body">
-              <span class="kind mono">{suggestionKindLabel(s.kind)}</span>
-              <strong class="title">{t.title}</strong>
-              {#if t.context}<span class="context small">{t.context}</span>{/if}
-              <span class="muted small">{countOf(s.photo_ids.length, "photo")} · click to preview</span>
-            </div>
-          </button>
-        {/each}
-      </div>
-    </section>
-    {#if list.length > 0}<hr class="hairline" />{/if}
-  {/if}
 
   {#if list.length === 0 && suggestions.length === 0}
     <div class="empty">
@@ -473,6 +445,45 @@
       {/each}
     </div>
   {/if}
+  {#if suggestions.length > 0}
+    {#if list.length > 0}<hr class="hairline" />{/if}
+    <section class="suggestions">
+      <div class="section-head">
+        <h3 class="section-title">Suggestions</h3>
+        <span class="hint">Ideas from your photos. Keep the ones you like.</span>
+      </div>
+      <div class="suggest-grid">
+        {#each visibleSuggestions as s (s.id)}
+          {@const t = splitTitle(s.title)}
+          <button
+            class="suggestion"
+            onclick={() => openPreview(s)}
+            aria-label="Preview suggestion {splitTitle(s.title).title}"
+            use:thumbnailOnVisible={{
+              id: s.cover_photo_id ?? 0,
+              thumbnailPath: s.cover_thumbnail_path,
+              onReady: (path) => s.cover_photo_id != null && patchSuggestionCover(s.cover_photo_id, path),
+            }}
+          >
+            {#if s.cover_thumbnail_path}
+              <img src={thumbUrl(libraryStore.driveRoot, s.cover_thumbnail_path) ?? ""} alt="" />
+            {/if}
+            <div class="body">
+              <span class="kind mono">{suggestionKindLabel(s.kind)}</span>
+              <strong class="title">{t.title}</strong>
+              {#if t.context}<span class="context small">{t.context}</span>{/if}
+              <span class="muted small">{countOf(s.photo_ids.length, "photo")} · click to preview</span>
+            </div>
+          </button>
+        {/each}
+      </div>
+      {#if suggestions.length > SUGGESTIONS_SHOWN}
+        <button class="ghost show-all" onclick={() => (showAllSuggestions = !showAllSuggestions)}>
+          {showAllSuggestions ? "Show fewer" : `Show all ${suggestions.length}`}
+        </button>
+      {/if}
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -513,6 +524,7 @@
     font-style: italic;
   }
 
+  .show-all { margin-top: var(--s-3); }
   .suggest-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));

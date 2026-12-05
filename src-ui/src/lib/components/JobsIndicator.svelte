@@ -5,6 +5,9 @@
   import Loader2 from "lucide-svelte/icons/loader-2";
   import Minus from "lucide-svelte/icons/minus";
 
+  /// Out of the way while a photo or video is open: it sat over the
+  /// video's fullscreen button and the photo itself.
+  let { hidden = false }: { hidden?: boolean } = $props();
   let expanded = $state(false);
   let cancelling = $state<Set<string>>(new Set());
   // Auto-collapse when no jobs are running.
@@ -56,7 +59,7 @@
   }
 </script>
 
-{#if jobs.count > 0}
+{#if jobs.count > 0 && !hidden}
   <!-- Announce tasks starting and finishing, not every progress tick. -->
   <span class="sr-only" aria-live="polite">{jobs.count} {jobs.count === 1 ? "task" : "tasks"} running</span>
   <div class="indicator" class:expanded>

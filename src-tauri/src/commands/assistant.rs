@@ -1851,7 +1851,7 @@ fn photos_count(n: usize) -> String {
 /// Junk in the library, using visual search when it's installed (see
 /// `smriti::services::junk`). The description vectors are built once per
 /// app run.
-fn junk_groups(
+pub(crate) fn junk_groups(
     drive_root: &std::path::Path,
     semantic_runner: &std::sync::Arc<std::sync::Mutex<Option<SemanticModelRunner>>>,
     conn: &rusqlite::Connection,

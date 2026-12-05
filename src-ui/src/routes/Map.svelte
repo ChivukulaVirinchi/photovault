@@ -343,6 +343,28 @@
     }, usingViewportPins ? 120 : 16);
   }
 
+  /// Where most of the photos are: the middle 90% of pins on each axis,
+  /// so a single trip abroad doesn't zoom the map out to the whole world.
+  let pinBounds: [[number, number], [number, number]] | null = null;
+  let openedFromSavedView = false;
+
+  function boundsOfMostPins(pins: MapPin[]): [[number, number], [number, number]] | null {
+    if (pins.length === 0) return null;
+    const lats = pins.map((p) => p.lat).sort((a, b) => a - b);
+    const lngs = pins.map((p) => p.lng).sort((a, b) => a - b);
+    const at = (xs: number[], q: number) => xs[Math.min(xs.length - 1, Math.floor(q * xs.length))];
+    return [
+      [at(lngs, 0.05), at(lats, 0.05)],
+      [at(lngs, 0.95), at(lats, 0.95)],
+    ];
+  }
+
+  function fitToPins(animate: boolean) {
+    if (!map || !pinBounds) return false;
+    map.fitBounds(pinBounds, { padding: 60, maxZoom: 11, duration: animate ? 900 : 0 });
+    return true;
+  }
+
   async function loadAllPins() {
     loading = true;
     try {
@@ -368,6 +390,11 @@
       });
       sc.load(features);
       cluster = sc;
+      pinBounds = boundsOfMostPins(pins);
+      if (!openedFromSavedView) {
+        openedFromSavedView = true;
+        fitToPins(false);
+      }
       renderMarkers();
       error = null;
     } catch (e) {
@@ -412,7 +439,7 @@
 
   function fitToContent() {
     if (!map) return;
-    map.flyTo({ center: [0, 20], zoom: 2, speed: 1.4 });
+    if (!fitToPins(true)) map.flyTo({ center: [0, 20], zoom: 2, speed: 1.4 });
   }
 
   async function openClusterDrawer(clusterId: number, count: number, lat: number, lng: number) {
@@ -544,6 +571,7 @@
     maplibregl = lib;
 
     const returnState = readReturnState();
+    openedFromSavedView = returnState != null;
     const mapInstance = new lib.Map({
       container,
       style: {

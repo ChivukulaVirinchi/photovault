@@ -214,9 +214,11 @@
       {dupJob.processed.toLocaleString()} / {dupJob.total.toLocaleString()}
     </span>
   {/if}
-  <button class="primary" onclick={run} disabled={running}>
-    {running ? "Scanning…" : "Scan"}
-  </button>
+  {#if groups.length > 0}
+    <button class="primary" onclick={run} disabled={running}>
+      {running ? "Scanning…" : "Scan"}
+    </button>
+  {/if}
 </PageHeader>
 
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}

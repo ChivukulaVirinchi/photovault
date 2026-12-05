@@ -5,6 +5,7 @@
 
 use tauri::Manager;
 
+pub mod clutter;
 pub mod commands;
 pub mod drive_watch;
 pub mod dto;

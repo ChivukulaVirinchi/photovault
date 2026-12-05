@@ -25,6 +25,16 @@
     return parts[parts.length - 1] ?? p;
   }
 
+  /// The folder name, plus where it lives when another library in the
+  /// list has the same name: "Original Phone Pics · D:" and
+  /// "Original Phone Pics · photoprism".
+  function libraryTitle(p: string, all: string[]): string {
+    const name = shortRoot(p);
+    if (all.filter((q) => shortRoot(q) === name).length < 2) return name;
+    const parts = p.split(/[\\/]/).filter(Boolean);
+    return parts.length >= 2 ? `${name} · ${parts[parts.length - 2]}` : name;
+  }
+
   async function browseForFolder() {
     pickError = null;
     try {
@@ -234,7 +244,7 @@
                 onclick={() => libraryStore.open(p).catch(() => {})}
               >
                 <span class="drive-body">
-                  <strong>{shortRoot(p)}</strong>
+                  <strong>{libraryTitle(p, extraRemembered)}</strong>
                   <span class="drive-path mono">{p}</span>
                 </span>
                 <span class="badge">Indexed</span>

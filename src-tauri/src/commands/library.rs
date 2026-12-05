@@ -1872,6 +1872,9 @@ pub(crate) async fn run_post_scan_pipeline(
         run_post_scan_detection(app.clone(), drive_root, db.clone()).await;
     }
     if library_is_still_open(&app, &db).await {
+        super::geocoding::backfill_if_needed(&app).await;
+    }
+    if library_is_still_open(&app, &db).await {
         super::cache_location::keep_local_if_external(&app).await;
     }
 }

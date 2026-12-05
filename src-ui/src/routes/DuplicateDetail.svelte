@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { shortDate } from "../lib/format";
   import { commandErrorMessage } from "../lib/api";
   import { routeCache } from "../lib/stores/routeCache.svelte";
   import { duplicates } from "../lib/api/all";
@@ -178,7 +179,7 @@
         </div>
         <dl>
           <dt>Size</dt><dd class="mono">{fmtSize(m.file_size)}</dd>
-          <dt>Date</dt><dd class="mono">{m.date_taken ?? "—"}</dd>
+          <dt>Date</dt><dd class="mono">{m.date_taken ? shortDate(m.date_taken) : "—"}</dd>
           <dt>Path</dt><dd class="mono path" title={m.file_path ?? ""}>{m.file_path ?? "—"}</dd>
         </dl>
         <div class="actions">

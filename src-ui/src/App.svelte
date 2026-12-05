@@ -402,7 +402,7 @@
 {/if}
 
 <ToastHost />
-<JobsIndicator />
+<JobsIndicator hidden={route.path === "/photo"} />
 <Slideshow />
 <AssistantDrawer />
 <ShareCardDialog />

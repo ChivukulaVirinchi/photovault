@@ -31,6 +31,7 @@
   import { toasts } from "../lib/stores/toast.svelte";
   import { jobs } from "../lib/stores/jobs.svelte";
   import { libraryStore } from "../lib/stores/library.svelte";
+  import { library } from "../lib/api/library";
   import { browseContext } from "../lib/stores/browseContext.svelte";
   import { photoVisibility } from "../lib/stores/photoVisibility.svelte";
   import { selection, handleCellClick } from "../lib/stores/selection.svelte";
@@ -1385,6 +1386,13 @@
   });
   const scrubVisible = $derived(scrubHover || scrubDragging || (estimatedTotalHeight > containerH));
 
+  /// The date of what's at the top of the view, kept on screen once its
+  /// own label has scrolled away, so you always know when you are.
+  const stickyLabel = $derived.by(() => {
+    if (scrollTop < 48 || rows.length === 0) return "";
+    return bucketAtY(scrollTop);
+  });
+
   /// What bucket are we currently scrolled into? Looks up the row that
   /// covers `scrollTop`, walks back to the nearest label.
   function bucketAtY(y: number): string {
@@ -1411,9 +1419,16 @@
   // whenever the timeline total changes (scans, trash, imports).
   let yearCounts = $state<{ year: number | null; count: number }[]>([]);
   let yearCountsSeq = 0;
+  // Every photo and video in the library, as Insights counts them. The
+  // timeline's own total counts tiles, and a stacked burst is one tile.
+  let libraryTotal = $state<number | null>(null);
   $effect(() => {
     void total;
     const seq = ++yearCountsSeq;
+    library
+      .current()
+      .then((cur) => { if (mounted && seq === yearCountsSeq && cur) libraryTotal = cur.photo_count; })
+      .catch(() => {});
     photos
       .yearCounts()
       .then((rows) => { if (mounted && seq === yearCountsSeq) yearCounts = rows; })
@@ -1523,7 +1538,7 @@
     </span>
   {:else}
     <span class="count mono">
-      {(total ?? items.length).toLocaleString()}{" "}<span class="muted">photos</span>
+      {(libraryTotal ?? total ?? items.length).toLocaleString()}{" "}<span class="muted">photos</span>
     </span>
   {/if}
 </PageHeader>
@@ -1569,11 +1584,15 @@
       {/if}
     </div>
   {/if}
+  {#if stickyLabel}
+    <div class="sticky-date" aria-hidden="true">{stickyLabel}</div>
+  {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="scroll"
     class:zoom-in={zoomDir === "in"}
     class:zoom-out={zoomDir === "out"}
+    class:small-tiles={zoom !== "day"}
     bind:this={scrollEl}
     onwheel={onWheel}
     onpointerdown={onScrollPointerDown}
@@ -1731,6 +1750,20 @@
     position: relative;
     overflow: hidden;
     min-height: 0;
+  }
+  .sticky-date {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    padding: var(--s-2) var(--s-7);
+    font-size: var(--t-sm);
+    font-weight: 600;
+    color: var(--ink);
+    background: color-mix(in oklab, var(--bg) 88%, transparent);
+    backdrop-filter: blur(6px);
+    pointer-events: none;
   }
   .empty-state {
     position: absolute;
@@ -1938,6 +1971,9 @@
     width: 24px;
     border-radius: 50%;
   }
+  /* Month and Year tiles are too small for both; the play mark is enough. */
+  .small-tiles .duration { display: none; }
+  .small-tiles .video-badge { width: 20px; height: 20px; left: 4px; bottom: 4px; }
   .duration {
     right: 6px;
     min-width: 38px;

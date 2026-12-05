@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection};
 
 use crate::db::album_suggestion_repo::AlbumSuggestionRepo;
@@ -148,6 +148,64 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
         .ok()
 }
 
+/// [`pick_cover`], passing over photos in `avoid` (screenshots, notes and
+/// other clutter) unless that is all there is.
+pub fn pick_cover_avoiding(
+    conn: &Connection,
+    photo_ids: &[i64],
+    avoid: &HashSet<i64>,
+) -> Option<i64> {
+    let usable: Vec<i64> = photo_ids
+        .iter()
+        .copied()
+        .filter(|id| !avoid.contains(id))
+        .collect();
+    if usable.is_empty() {
+        pick_cover(conn, photo_ids)
+    } else {
+        pick_cover(conn, &usable)
+    }
+}
+
+/// Suggestions in `list` that repeat something already there: half or
+/// more of their photos (or of the other's, when it is smaller) are in one
+/// of the user's albums, or in a suggestion earlier in `list`. Each
+/// detection run adds its groups, and older ones covering the same day
+/// stay pending, so the same afternoon was offered three times over.
+pub fn repeated_suggestions(
+    conn: &Connection,
+    list: &[(i64, &[i64])],
+) -> rusqlite::Result<HashSet<i64>> {
+    let mut albums: HashMap<i64, HashSet<i64>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ap.album_id, ap.photo_id FROM album_photos ap
+               JOIN photos p ON p.id = ap.photo_id
+              WHERE p.is_trashed = FALSE",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (album, photo) = row?;
+            albums.entry(album).or_default().insert(photo);
+        }
+    }
+    let mut kept: Vec<HashSet<i64>> = Vec::new();
+    let mut repeats = HashSet::new();
+    for (id, photos) in list {
+        let set: HashSet<i64> = photos.iter().copied().collect();
+        let repeats_one = |other: &HashSet<i64>| {
+            let shared = set.intersection(other).count();
+            shared > 0 && shared * 2 >= set.len().min(other.len())
+        };
+        if albums.values().any(repeats_one) || kept.iter().any(repeats_one) {
+            repeats.insert(*id);
+        } else {
+            kept.push(set);
+        }
+    }
+    Ok(repeats)
+}
+
 // ---------------------------------------------------------------------------
 // Home city detection
 // ---------------------------------------------------------------------------
@@ -258,6 +316,51 @@ impl TripSpan {
     fn is_empty(&self) -> bool {
         self.located_photo_ids.is_empty()
     }
+}
+
+/// Fewest distinct weeks with photos for a city to count as that year's home.
+const HOME_YEAR_MIN_WEEKS: i64 = 6;
+
+/// For each year, the city with the most distinct weeks of photos, when it
+/// has at least [`HOME_YEAR_MIN_WEEKS`], with its centre.
+/// A city (with its country) and its centre, when known.
+type HomePlace = ((String, String), Option<(f64, f64)>);
+
+fn home_by_year(conn: &Connection) -> HashMap<i32, HomePlace> {
+    let mut out = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        r#"SELECT CAST(substr(date_taken, 1, 4) AS INTEGER) AS year,
+                  location_city, COALESCE(location_country, ''),
+                  COUNT(DISTINCT strftime('%Y-%W', date_taken)) AS weeks,
+                  AVG(gps_latitude), AVG(gps_longitude)
+             FROM photos
+            WHERE is_trashed = FALSE
+              AND location_city IS NOT NULL AND location_city != ''
+              AND date_taken IS NOT NULL
+            GROUP BY year, location_city, COALESCE(location_country, '')
+            ORDER BY year, weeks DESC"#,
+    ) else {
+        return out;
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<i32>>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, Option<f64>>(4)?,
+            r.get::<_, Option<f64>>(5)?,
+        ))
+    });
+    let Ok(rows) = rows else { return out };
+    for (year, city, country, weeks, lat, lng) in rows.flatten() {
+        let Some(year) = year else { continue };
+        if weeks < HOME_YEAR_MIN_WEEKS || out.contains_key(&year) {
+            continue;
+        }
+        out.insert(year, ((city, country), lat.zip(lng)));
+    }
+    out
 }
 
 /// Detect complete journeys rather than independent city visits.
@@ -384,9 +487,27 @@ pub fn detect_trips(
             .map(|(city, country)| (city.as_str(), country.as_str()))
     });
     let home_coords = home.map(|h| (h.2, h.3));
+    // Where home was each year. People move: one home for the whole
+    // library made years of everyday life in a new city read as trips
+    // ("Time away in Jabalpur" while living there). A home chosen in
+    // Settings stays home throughout; the city lived in each year is home
+    // that year as well.
+    let yearly_home = home_by_year(conn);
     let is_home = |photo: &TripPhoto| {
         if home_place == Some((photo.city.as_str(), photo.country.as_str())) {
             return true;
+        }
+        if let Some((place, centre)) = yearly_home.get(&photo.date.year()) {
+            if (place.0.as_str(), place.1.as_str()) == (photo.city.as_str(), photo.country.as_str())
+            {
+                return true;
+            }
+            let here = (photo.city.clone(), photo.country.clone());
+            if let (Some((hlat, hlng)), Some((clat, clng))) = (centre, city_centroids.get(&here)) {
+                if haversine_km(*hlat, *hlng, *clat, *clng) < 50.0 {
+                    return true;
+                }
+            }
         }
         let place = (photo.city.clone(), photo.country.clone());
         matches!(
@@ -1028,6 +1149,16 @@ pub fn detect_suggestions_with_diagnostics_cancel(
         suggestion.fingerprint = compute_fingerprint(&suggestion.photo_ids);
     }
     all.retain(|suggestion| !suggestion.photo_ids.is_empty());
+    let found: Vec<(String, HashSet<i64>, String)> = all
+        .iter()
+        .map(|s| {
+            (
+                s.kind.clone(),
+                s.photo_ids.iter().copied().collect(),
+                s.fingerprint.clone(),
+            )
+        })
+        .collect();
 
     // Persist only new suggestions (no matching fingerprint)
     let mut persisted = Vec::new();
@@ -1059,6 +1190,29 @@ pub fn detect_suggestions_with_diagnostics_cancel(
             }
             Err(e) => {
                 tracing::warn!("Failed to insert suggestion: {}", e);
+            }
+        }
+    }
+
+    // Waiting suggestions this run no longer finds (made under older rules,
+    // or for photos since trashed or put in albums) are retired. Without
+    // this they piled up: the same day offered three times, and trips home
+    // detected before home could change over the years.
+    if !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        if let Ok(pending) = repo.get_pending() {
+            for p in pending {
+                let ids = p.photo_ids();
+                // Found again means much the same photos, not just a few of
+                // them: a real two-day trip inside an old month-long "trip"
+                // doesn't keep the month alive.
+                let still_found = found.iter().any(|(kind, set, fp)| {
+                    let shared = ids.iter().filter(|id| set.contains(id)).count();
+                    *fp == p.fingerprint
+                        || (*kind == p.kind && shared * 2 >= ids.len().max(set.len()).max(1))
+                });
+                if !still_found {
+                    let _ = repo.delete_pending(p.id);
+                }
             }
         }
     }
@@ -1101,6 +1255,87 @@ mod tests {
             "#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_city_lived_in_for_a_year_is_home_that_year() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::create_schema(&conn).unwrap();
+        // Two years in Vizag (the busiest city overall), then a year living
+        // in Jabalpur with photos most weeks, and one real trip to Goa.
+        let mut id = 0;
+        let mut add = |city: &str, date: String| {
+            id += 1;
+            let (lat, lng) = match city {
+                "Visakhapatnam" => (17.69, 83.22),
+                "Jabalpur" => (23.18, 79.99),
+                _ => (15.30, 74.12),
+            };
+            conn.execute(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size,
+                    location_city, location_country, date_taken, gps_latitude, gps_longitude)
+                 VALUES (?1, ?6, ?6, ?6, 1, ?2, 'India', ?3, ?4, ?5)",
+                params![id, city, date, lat, lng, format!("{id}.jpg")],
+            )
+            .unwrap();
+        };
+        for year in [2022, 2023] {
+            for week in 0..40 {
+                add(
+                    "Visakhapatnam",
+                    format!(
+                        "{year}-{:02}-{:02}T10:00:00",
+                        1 + week / 4,
+                        1 + (week % 4) * 7
+                    ),
+                );
+            }
+        }
+        // Living there: a photo most days for half the year.
+        let new_year = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        for day in 0..180 {
+            let date = new_year + chrono::Duration::days(day);
+            add("Jabalpur", format!("{}T10:00:00", date.format("%Y-%m-%d")));
+        }
+        for day in 0..4 {
+            for shot in 0..5 {
+                add("Goa", format!("2025-11-{:02}T1{shot}:00:00", 10 + day));
+            }
+        }
+        let suggestions = detect_trips(&conn, None);
+        let titles: Vec<&str> = suggestions.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(suggestions.len(), 1, "{titles:?}");
+        assert!(titles[0].contains("Goa"), "{titles:?}");
+    }
+
+    #[test]
+    fn suggestions_that_repeat_an_album_or_each_other_are_hidden() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE photos (id INTEGER PRIMARY KEY, is_trashed BOOLEAN DEFAULT FALSE);
+             CREATE TABLE album_photos (album_id INTEGER, photo_id INTEGER);",
+        )
+        .unwrap();
+        for id in 1..=40 {
+            conn.execute("INSERT INTO photos (id) VALUES (?1)", [id])
+                .unwrap();
+        }
+        for id in 1..=10 {
+            conn.execute("INSERT INTO album_photos VALUES (1, ?1)", [id])
+                .unwrap();
+        }
+        let already_an_album: Vec<i64> = (1..=10).collect();
+        let afternoon: Vec<i64> = (20..=30).collect();
+        let same_day: Vec<i64> = (18..=32).collect();
+        let another_day: Vec<i64> = (33..=40).collect();
+        let list = [
+            (100, already_an_album.as_slice()),
+            (101, afternoon.as_slice()),
+            (102, same_day.as_slice()),
+            (103, another_day.as_slice()),
+        ];
+        let hidden = repeated_suggestions(&conn, &list).unwrap();
+        assert_eq!(hidden, HashSet::from([100, 102]));
     }
 
     #[test]
@@ -1288,6 +1523,48 @@ mod tests {
             .unwrap();
         assert_eq!(repo.cleanup_old(180).unwrap(), 1);
         assert_eq!(repo.get_all_fingerprints().unwrap(), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn suggestions_no_longer_found_are_retired_but_dismissals_stay() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::create_schema(&conn).unwrap();
+        // Everyday photos at home: nothing to suggest.
+        for id in 1..=30 {
+            conn.execute(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, date_taken,
+                    gps_latitude, gps_longitude, location_city, location_country)
+                 VALUES (?1, ?2, ?2, ?2, 1, ?3, 23.18, 79.99, 'Jabalpur', 'India')",
+                params![
+                    id,
+                    format!("{id}.jpg"),
+                    format!("2025-03-{:02}T10:00:00", 1 + id % 28)
+                ],
+            )
+            .unwrap();
+        }
+        let repo = AlbumSuggestionRepo::new(&conn);
+        let stale = repo
+            .insert("trip", "Time away in Jabalpur", &[1, 2, 3], None, "old")
+            .unwrap();
+        let dismissed = repo
+            .insert("trip", "Somewhere", &[4, 5, 6], None, "no")
+            .unwrap();
+        repo.dismiss(dismissed).unwrap();
+
+        let cancel = AtomicBool::new(true);
+        detect_suggestions_with_diagnostics_cancel(&conn, None, Some(&cancel));
+        assert_eq!(
+            repo.get_pending().unwrap().len(),
+            1,
+            "a stopped run changes nothing"
+        );
+
+        detect_suggestions_with_diagnostics_cancel(&conn, None, None);
+        assert!(repo.get_pending().unwrap().iter().all(|p| p.id != stale));
+        let mut fps = repo.get_all_fingerprints().unwrap();
+        fps.sort();
+        assert!(fps.contains(&"no".to_string()), "{fps:?}");
     }
 
     #[test]

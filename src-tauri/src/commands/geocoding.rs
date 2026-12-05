@@ -89,14 +89,56 @@ pub async fn geocoding_backfill(
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         lib.drive_root.clone()
     };
+    spawn_backfill(&app, &state, drive_root, args.force_refresh).await
+}
 
-    let job = jobs::start_job(&state, JobKind::Geocoding).await?;
+/// After a scan: name the places of photos that have GPS but no place
+/// yet, without waiting for someone to find "Fill in place names" in
+/// Settings. Does nothing when the offline place database isn't installed.
+pub async fn backfill_if_needed(app: &AppHandle) {
+    if !smriti::db::geonames::geonames_db_path().exists() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let _lifecycle = state.library_lifecycle.lock().await;
+    let (drive_root, db) = {
+        let guard = state.library.read().await;
+        let Some(lib) = guard.as_ref() else { return };
+        (lib.drive_root.clone(), lib.db.clone())
+    };
+    let pending: i64 = {
+        let db = db.lock().await;
+        db.conn
+            .query_row(
+                "SELECT count(*) FROM photos WHERE is_trashed = FALSE
+                   AND gps_latitude IS NOT NULL AND gps_longitude IS NOT NULL
+                   AND location_city IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    };
+    if pending == 0 || state.jobs.lock().await.has_any_of_kind(JobKind::Geocoding) {
+        return;
+    }
+    tracing::info!("post-scan: naming places for {pending} photos");
+    if let Err(e) = spawn_backfill(app, &state, drive_root, false).await {
+        tracing::info!("post-scan: place names skipped: {e}");
+    }
+}
+
+async fn spawn_backfill(
+    app: &AppHandle,
+    state: &AppState,
+    drive_root: std::path::PathBuf,
+    force_refresh: bool,
+) -> CommandResult<JobIdDto> {
+    let job = jobs::start_job(state, JobKind::Geocoding).await?;
     let job_id = job.id.clone();
     let started = job.started_at;
     let cancel = job.cancel.clone();
     let app_clone = app.clone();
     let job_id_clone = job_id.clone();
-    let force_refresh = args.force_refresh;
     let finish_handle = tokio::runtime::Handle::current();
     let app_for_finish = app.clone();
 

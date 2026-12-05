@@ -649,10 +649,14 @@
     }
   }
 
+  const VIDEO_OWN_KEYS = new Set([" ", "ArrowUp", "ArrowDown", "k", "K", "m", "M"]);
+
   function onKey(e: KeyboardEvent) {
     // A slideshow or dialog on top owns the keyboard.
     if (slideshow.active || isTypingTarget(e.target) || modalOpen()) return;
-    if (e.target instanceof HTMLVideoElement) return;
+    // A focused video keeps its own play and volume keys; everything else
+    // (next, previous, back, trash, favourite...) still works on videos.
+    if (e.target instanceof HTMLVideoElement && VIDEO_OWN_KEYS.has(e.key)) return;
     // The face editor owns the keyboard while it is open.
     if (faceEdit) return;
     switch (e.key) {

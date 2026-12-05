@@ -28,7 +28,8 @@
   import { onMount, tick } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { commandErrorMessage } from "../lib/api";
-  import { people, search, trash } from "../lib/api/all";
+  import { insights, people, search, trash } from "../lib/api/all";
+  import { routeCache } from "../lib/stores/routeCache.svelte";
   import { countOf } from "../lib/format";
   import History from "lucide-svelte/icons/history";
   import Pin from "lucide-svelte/icons/pin";
@@ -557,8 +558,29 @@
     }
   }
 
+  /// Things to try, from this library: its people, places and years.
+  let ideas = $state<string[]>([]);
+  function loadIdeas() {
+    routeCache
+      .get("search:ideas", async () => {
+        const d = await insights.compute(null);
+        const named = d.top_people.filter((p) => p.name?.trim()).slice(0, 3).map((p) => p.name);
+        const places = d.top_locations.slice(0, 4).map((l) => l.city);
+        const years = d.available_years.slice(0, 2).map(String);
+        return [...new Set([...named, ...places, ...years])];
+      })
+      .then((list) => { if (mounted) ideas = list; })
+      .catch(() => {});
+  }
+
+  function tryIdea(idea: string) {
+    q = idea;
+    void run();
+  }
+
   onMount(() => {
     mounted = true;
+    loadIdeas();
     let unlistenSemantic: UnlistenFn | undefined;
     let cancelled = false;
     listen("semantic:ready", () => {
@@ -887,6 +909,13 @@
   {:else if !loading}
     <div class="empty">
       <p>Try a person, a place, a year, or anything you remember about the photo.</p>
+      {#if ideas.length > 0}
+        <div class="ideas" aria-label="Ideas from your library">
+          {#each ideas as idea (idea)}
+            <button class="idea" onclick={() => tryIdea(idea)}>{idea}</button>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 </div>
@@ -1086,6 +1115,23 @@
     color: var(--hot);
     border-color: color-mix(in oklab, var(--hot) 45%, var(--line));
   }
+  .ideas {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-2);
+    margin-top: var(--s-4);
+  }
+  .idea {
+    min-height: 28px;
+    padding: 4px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--bg-paper);
+    color: var(--ink-soft);
+    font-size: var(--t-sm);
+  }
+  .idea:hover { color: var(--ink); border-color: var(--ink-muted); }
   .interpreted .chip {
     display: inline-flex;
     align-items: center;

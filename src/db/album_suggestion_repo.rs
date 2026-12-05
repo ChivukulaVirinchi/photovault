@@ -165,6 +165,15 @@ impl<'a> AlbumSuggestionRepo<'a> {
         Ok(())
     }
 
+    /// Remove a suggestion still waiting for an answer. Accepted and
+    /// dismissed ones are kept.
+    pub fn delete_pending(&self, id: i64) -> SqliteResult<usize> {
+        self.conn.execute(
+            "DELETE FROM album_suggestions WHERE id = ?1 AND status = 'pending'",
+            params![id],
+        )
+    }
+
     /// Delete accepted suggestions older than `days` (they're albums now).
     /// Dismissals are kept: they're what stops a suggestion coming back.
     pub fn cleanup_old(&self, days: u32) -> SqliteResult<usize> {
