@@ -135,9 +135,11 @@ def train(cand, rows, workdir, dry_run=False):
     tokenizer = AutoTokenizer.from_pretrained(cand["base"])
 
     def render(row):
-        prompt = tokenizer.apply_chat_template(row["messages"][:2], tokenize=False,
+        # Everything before the last answer is the prompt (one earlier
+        # exchange for follow-ups); only that answer is learned.
+        prompt = tokenizer.apply_chat_template(row["messages"][:-1], tokenize=False,
                                                add_generation_prompt=True, enable_thinking=False)
-        return {"prompt": prompt, "completion": row["messages"][2]["content"] + tokenizer.eos_token}
+        return {"prompt": prompt, "completion": row["messages"][-1]["content"] + tokenizer.eos_token}
 
     dataset = Dataset.from_list([render(r) for r in rows]).shuffle(seed=0)
     batch, accumulate = 16, 2
@@ -225,9 +227,15 @@ def test(gguf, cases, spec, port=8099):
             except Exception:
                 time.sleep(1)
         passed, times, misses = 0, [], []
+        order = list(spec["plan"]["schema"]["properties"])
         for case in cases:
-            body = {"messages": [{"role": "system", "content": spec["plan"]["system_prompt"]},
-                                 {"role": "user", "content": case["request"]}],
+            messages = [{"role": "system", "content": spec["plan"]["system_prompt"]}]
+            for turn in case.get("history", []):  # follow-ups: the earlier exchange, as the app sends it
+                plan = {k: turn["plan"][k] for k in order if k in turn["plan"]}
+                messages += [{"role": "user", "content": turn["request"]},
+                             {"role": "assistant", "content": json.dumps(plan, separators=(",", ":"))}]
+            messages.append({"role": "user", "content": case["request"]})
+            body = {"messages": messages,
                     "temperature": 0, "max_tokens": 96,
                     "response_format": {"type": "json_schema",
                                         "json_schema": {"name": "plan", "schema": spec["plan"]["schema"]}}}
@@ -259,6 +267,8 @@ def main():
     ap.add_argument("--spec", default=kaggle_input("tools.json"))
     ap.add_argument("--natural", default=kaggle_input("cases_natural.jsonl"),
                     help="hand-written requests in natural words, also never trained on")
+    ap.add_argument("--followup", default=kaggle_input("cases_followup.jsonl"),
+                    help="two-turn conversations, written before any follow-up training data")
     ap.add_argument("--natural2", default=kaggle_input("cases_natural2.jsonl"),
                     help="a third set, written before the training data it is scored against")
     ap.add_argument("--no-baseline", action="store_true", help="skip scoring the untrained bases")
@@ -287,6 +297,10 @@ def main():
         with open(args.natural, encoding="utf-8") as f:
             natural = [json.loads(line) for line in f if line.strip()]
 
+    followup = []
+    if args.followup:
+        with open(args.followup, encoding="utf-8") as f:
+            followup = [json.loads(line) for line in f if line.strip()]
     natural2 = []
     if args.natural2:
         with open(args.natural2, encoding="utf-8") as f:
@@ -295,7 +309,8 @@ def main():
     def score_both(gguf):
         score = test(gguf, cases, spec)
         accs = [score["accuracy"]]
-        for key, extra, port in (("natural", natural, 8098), ("natural2", natural2, 8097)):
+        for key, extra, port in (("natural", natural, 8098), ("natural2", natural2, 8097),
+                                 ("followup", followup, 8096)):
             if extra:
                 got = test(gguf, extra, spec, port=port)
                 score[f"{key}_accuracy"] = got["accuracy"]

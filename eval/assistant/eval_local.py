@@ -45,9 +45,15 @@ def main():
         for name in args.cases:
             cases = [json.loads(l) for l in (HERE / name).read_text(encoding="utf-8").splitlines() if l.strip()]
             passed, times, misses = 0, [], []
+            order = list(spec["plan"]["schema"]["properties"])
             for case in cases:
-                body = {"messages": [{"role": "system", "content": spec["plan"]["system_prompt"]},
-                                     {"role": "user", "content": case["request"]}],
+                messages = [{"role": "system", "content": spec["plan"]["system_prompt"]}]
+                for turn in case.get("history", []):
+                    plan = {k: turn["plan"][k] for k in order if k in turn["plan"]}
+                    messages += [{"role": "user", "content": turn["request"]},
+                                 {"role": "assistant", "content": json.dumps(plan, separators=(",", ":"))}]
+                messages.append({"role": "user", "content": case["request"]})
+                body = {"messages": messages,
                         "temperature": 0, "max_tokens": 96,
                         "response_format": {"type": "json_schema",
                                             "json_schema": {"name": "plan", "schema": spec["plan"]["schema"]}}}

@@ -51,6 +51,7 @@ def main():
         shutil.copy(HERE / "cases.jsonl", data_dir / "cases.jsonl")
         shutil.copy(HERE / "cases_natural.jsonl", data_dir / "cases_natural.jsonl")
         shutil.copy(HERE / "cases_natural2.jsonl", data_dir / "cases_natural2.jsonl")
+        shutil.copy(HERE / "cases_followup.jsonl", data_dir / "cases_followup.jsonl")
         shutil.copy(HERE / "tools.json", data_dir / "tools.json")
         (data_dir / "dataset-metadata.json").write_text(json.dumps({
             "title": "Smriti planner data", "id": f"{args.user}/{DATASET}",

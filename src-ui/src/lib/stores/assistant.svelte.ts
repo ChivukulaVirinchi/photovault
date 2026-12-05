@@ -10,6 +10,9 @@ class AssistantStore {
   open = $state(false);
   run = $state<AssistantRun | null>(null);
   activity = $state<Array<{ label: string }>>([]);
+  /// Earlier turns of this conversation, oldest first, shown quietly above
+  /// the current one. Only the last few are kept on screen.
+  turns = $state<Array<{ message: string; summary: string | null }>>([]);
   busy = $state(false);
   error = $state<string | null>(null);
   private seq = 0;
@@ -31,6 +34,12 @@ class AssistantStore {
     const seq = ++this.seq;
     const previousRun = this.run;
     const previousActivity = this.activity;
+    const previousTurns = this.turns;
+    // A finished turn moves up into the conversation above.
+    if (previousRun && (previousRun.response !== null || previousRun.preview)) {
+      const summary = previousRun.response?.trim() || previousRun.preview?.album_name || null;
+      this.turns = [...this.turns, { message: previousRun.message, summary }].slice(-3);
+    }
     this.busy = true;
     this.error = null;
     this.activity = [];
@@ -69,6 +78,7 @@ class AssistantStore {
           this.run = previousRun;
           this.activity = previousActivity;
         }
+        this.turns = previousTurns;
         this.error = formatError(e);
       }
     } finally {
@@ -136,6 +146,7 @@ class AssistantStore {
     this.seq += 1;
     this.run = null;
     this.activity = [];
+    this.turns = [];
     this.error = null;
     try {
       await assistant.clear();
@@ -157,6 +168,7 @@ class AssistantStore {
     this.open = false;
     this.run = null;
     this.activity = [];
+    this.turns = [];
     this.error = null;
     this.busy = false;
     assistant.clear().catch(() => {});

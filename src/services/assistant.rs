@@ -93,6 +93,13 @@ pub struct AssistantRun {
     /// Photos the last approved step moved to Trash, so it can be undone.
     #[serde(default)]
     pub trashed_photo_ids: Vec<i64>,
+    /// What the on-device Assistant understood, in plain words: who, where,
+    /// when, what, and what it will do. Shown so its reasoning is visible.
+    #[serde(default)]
+    pub understood: Vec<String>,
+    /// The request this one builds on, when it was read as a follow-up.
+    #[serde(default)]
+    pub follows_up: Option<String>,
 }
 
 #[derive(Debug, Clone)]

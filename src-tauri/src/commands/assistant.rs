@@ -87,6 +87,8 @@ pub async fn assistant_start(
         preview: None,
         album_id: None,
         trashed_photo_ids: Vec::new(),
+        understood: Vec::new(),
+        follows_up: None,
     };
     {
         let mut assistant = state.assistant.lock().await;
@@ -105,6 +107,7 @@ pub async fn assistant_start(
                     content: message,
                 }],
                 current_result_ids: Vec::new(),
+                last_plan: None,
             },
         );
     }
@@ -320,7 +323,10 @@ async fn run_turn(
     };
 
     let album_requested = current_user_album_requested(state, run_id).await?;
-    if !album_requested {
+    // On this computer every request goes through the planner: it reads
+    // follow-ups against the previous request (the shortcut would take
+    // "only from 2021" as a new search) and shows what it understood.
+    if !album_requested && !local {
         if let Some(run) = run_plain_search_fast_path(&app, state, run_id, &library_root).await? {
             return Ok(run);
         }
@@ -443,7 +449,9 @@ do: search (show photos), album (make a new album), add_to_album (add photos to 
 cleanup (remove junk photos), find_junk (show junk photos), chat (anything else). \
 people: names exactly as written. place, when (a date or time as written), what (things seen in the photos), \
 media (video only when asked), junk (screenshot, document, forward, accidental, screen_photo), \
-title (the album's name, when the user gave one). Leave out what the user didn't say.";
+title (the album's name, when the user gave one). Leave out what the user didn't say. \
+After an earlier request, a follow-up gets the whole updated plan: keep what still applies, \
+change what it changes, drop what it drops, and start over when it asks for something new.";
 
 fn plan_schema() -> Value {
     json!({
@@ -461,6 +469,49 @@ fn plan_schema() -> Value {
         "required": ["do"],
         "additionalProperties": false
     })
+}
+
+/// The plan in plain words, for the drawer: what it will do, then who,
+/// where, when, what and which kind.
+fn plan_labels(plan: &Plan) -> Vec<String> {
+    let mut out = Vec::new();
+    match plan.action.as_str() {
+        "album" => out.push(match &plan.album {
+            Some(title) => format!("New album \u{201c}{title}\u{201d}"),
+            None => "New album".to_string(),
+        }),
+        "add_to_album" => out.push(match &plan.album {
+            Some(title) => format!("Add to \u{201c}{title}\u{201d}"),
+            None => "Add to an album".to_string(),
+        }),
+        "cleanup" => out.push("Clean up".to_string()),
+        "find_junk" => out.push("Find clutter".to_string()),
+        _ => {}
+    }
+    out.extend(plan.people.iter().cloned());
+    out.extend(plan.place.iter().cloned());
+    out.extend(plan.when.iter().cloned());
+    out.extend(plan.what.iter().cloned());
+    if plan.media.as_deref() == Some("video") {
+        out.push("videos".to_string());
+    }
+    if let Some(kind) = plan.junk.as_deref().and_then(JunkKind::from_key) {
+        out.push(kind.label().to_lowercase());
+    }
+    out
+}
+
+/// Whether the new plan kept anything from the one before (it was read as a
+/// follow-up), rather than starting over.
+fn carried_over(before: &str, plan: &Plan) -> bool {
+    let Ok(before) = serde_json::from_str::<Plan>(before) else {
+        return false;
+    };
+    plan.people.iter().any(|p| before.people.contains(p))
+        || (plan.place.is_some() && plan.place == before.place)
+        || (plan.when.is_some() && plan.when == before.when)
+        || (plan.what.is_some() && plan.what == before.what)
+        || (plan.junk.is_some() && plan.junk == before.junk)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -481,16 +532,27 @@ struct Plan {
     album: Option<String>,
 }
 
-async fn call_plan(message: &str) -> CommandResult<Plan> {
+/// Ask the on-device model for a plan. The only context is the previous
+/// exchange (request and the plan written for it), as one earlier chat turn:
+/// enough for "only the ones with Ravi" or "make that an album", and the
+/// same few hundred tokens however long the conversation gets. Returns the
+/// plan and the text the model wrote, kept as the next request's context.
+async fn call_plan(
+    message: &str,
+    previous: Option<&(String, String)>,
+) -> CommandResult<(Plan, String)> {
     let base_url = crate::local_llm::base_url()
         .await
         .map_err(CommandError::internal)?;
+    let mut messages = vec![json!({"role": "system", "content": PLAN_PROMPT})];
+    if let Some((request, plan)) = previous {
+        messages.push(json!({"role": "user", "content": request}));
+        messages.push(json!({"role": "assistant", "content": plan}));
+    }
+    messages.push(json!({"role": "user", "content": message}));
     let body = json!({
         "model": "local",
-        "messages": [
-            {"role": "system", "content": PLAN_PROMPT},
-            {"role": "user", "content": message}
-        ],
+        "messages": messages,
         "temperature": 0.0,
         "max_tokens": 96,
         "response_format": {"type": "json_schema", "json_schema": {"name": "plan", "schema": plan_schema()}}
@@ -517,8 +579,10 @@ async fn call_plan(message: &str) -> CommandResult<Plan> {
         .next()
         .and_then(|c| c.message.content)
         .unwrap_or_default();
-    serde_json::from_str(&content)
-        .map_err(|e| CommandError::internal(format!("on-device Assistant plan was invalid: {e}")))
+    let plan = serde_json::from_str(&content).map_err(|e| {
+        CommandError::internal(format!("on-device Assistant plan was invalid: {e}"))
+    })?;
+    Ok((plan, content))
 }
 
 /// Run one of the existing tools on the model's behalf.
@@ -547,14 +611,16 @@ async fn run_plan_turn(
     run_id: &str,
     library_root: &str,
 ) -> CommandResult<AssistantRun> {
-    let message = {
+    let (message, previous) = {
         let assistant = state.assistant.lock().await;
-        assistant
-            .sessions
-            .get(run_id)
-            .and_then(|s| s.messages.iter().rev().find(|m| m.role == "user"))
-            .map(|m| m.content.clone())
-            .unwrap_or_default()
+        let session = assistant.sessions.get(run_id);
+        (
+            session
+                .and_then(|s| s.messages.iter().rev().find(|m| m.role == "user"))
+                .map(|m| m.content.clone())
+                .unwrap_or_default(),
+            session.and_then(|s| s.last_plan.clone()),
+        )
     };
     emit_activity(
         app,
@@ -564,13 +630,37 @@ async fn run_plan_turn(
         "Understanding the request",
     )
     .await;
-    let plan = match call_plan(&message).await {
+    let (plan, written) = match call_plan(&message, previous.as_ref()).await {
         Ok(plan) => plan,
         Err(err) => {
             mark_failed(state, run_id, err.to_string()).await?;
             return assistant_state_by_id(state, run_id).await;
         }
     };
+    let understood = plan_labels(&plan);
+    {
+        let mut assistant = state.assistant.lock().await;
+        if let Some(session) = assistant.sessions.get_mut(run_id) {
+            // A fresh plan (nothing carried over) isn't a follow-up.
+            session.run.follows_up = previous
+                .as_ref()
+                .filter(|_| plan.action != "chat")
+                .filter(|(_, before)| carried_over(before, &plan))
+                .map(|(request, _)| request.clone());
+            session.run.understood = understood.clone();
+            session.last_plan = Some((message.clone(), written));
+        }
+    }
+    if !understood.is_empty() {
+        emit_activity(
+            app,
+            state,
+            run_id,
+            library_root,
+            &format!("Understood: {}", understood.join(" · ")),
+        )
+        .await;
+    }
     let reply = carry_out(app, state, run_id, library_root, &plan).await?;
     if let Some(run) = terminal_run(state, run_id).await? {
         return Ok(run);
@@ -1868,6 +1958,32 @@ mod tests {
     /// The Assistant test set (`eval/assistant`) runs models against the
     /// same tools and instructions the app uses. Regenerate after changing
     /// either: `SMRITI_UPDATE_EVAL=1 cargo test -p smriti-tauri eval_set`.
+    #[test]
+    fn plan_labels_say_what_was_understood() {
+        let plan: Plan = serde_json::from_str(
+            r#"{"do":"album","people":["Amma"],"place":"Goa","when":"2019","title":"Goa Days"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            plan_labels(&plan),
+            vec!["New album \u{201c}Goa Days\u{201d}", "Amma", "Goa", "2019"]
+        );
+        let plan: Plan =
+            serde_json::from_str(r#"{"do":"search","what":"beach","media":"video"}"#).unwrap();
+        assert_eq!(plan_labels(&plan), vec!["beach", "videos"]);
+    }
+
+    #[test]
+    fn a_follow_up_keeps_something_from_before() {
+        let before = r#"{"do":"search","people":["Amma"],"place":"Goa"}"#;
+        let refined: Plan =
+            serde_json::from_str(r#"{"do":"search","people":["Amma","Ravi"],"place":"Goa"}"#)
+                .unwrap();
+        assert!(carried_over(before, &refined));
+        let fresh: Plan = serde_json::from_str(r#"{"do":"cleanup","junk":"screenshot"}"#).unwrap();
+        assert!(!carried_over(before, &fresh));
+    }
+
     #[test]
     fn eval_set_uses_the_app_tools() {
         let path =

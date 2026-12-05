@@ -302,6 +302,10 @@ export interface AssistantRun {
   album_id: number | null;
   /** Photos the last approved step moved to Trash, for Undo. */
   trashed_photo_ids: number[];
+  /** What the on-device Assistant understood, in plain words. */
+  understood?: string[];
+  /** The request this one builds on, when read as a follow-up. */
+  follows_up?: string | null;
 }
 
 export const assistant = {

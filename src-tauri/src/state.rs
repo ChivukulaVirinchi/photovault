@@ -256,6 +256,10 @@ pub struct AssistantSession {
     pub library_root: String,
     pub messages: Vec<AssistantMessage>,
     pub current_result_ids: Vec<i64>,
+    /// The on-device planner's last exchange (request, plan as written):
+    /// the only context its next request gets, so follow-ups work while
+    /// the prompt stays the same small size however long the chat runs.
+    pub last_plan: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug)]

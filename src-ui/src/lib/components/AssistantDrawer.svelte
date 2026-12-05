@@ -10,6 +10,7 @@
   import Check from "lucide-svelte/icons/check";
   import Ban from "lucide-svelte/icons/ban";
   import Undo2 from "lucide-svelte/icons/undo-2";
+  import CornerDownRight from "lucide-svelte/icons/corner-down-right";
   import { trash } from "../api/all";
   import { dataRevision } from "../stores/dataRevision.svelte";
   import { assistantStore, type AssistantActivityEvent } from "../stores/assistant.svelte";
@@ -23,6 +24,21 @@
   const preview = $derived(run?.preview ?? null);
   const busy = $derived(assistantStore.busy);
   const activity = $derived(assistantStore.activity);
+  /// The steps it took, without the "Understood:" line, which shows as chips.
+  const steps = $derived(activity.filter((a) => !a.label.startsWith("Understood:")));
+  const understood = $derived(run?.understood ?? []);
+  /// A search's results are named for what was asked, not as an album.
+  const previewTitle = $derived(
+    run?.status === "results_ready"
+      ? understood.filter((u) => !/^(New album|Add to|Clean up|Find clutter)/.test(u)).join(" · ") || "Photos"
+      : preview?.album_name ?? "",
+  );
+
+  /// Forget what this conversation was about; the next request starts over.
+  async function startFresh() {
+    await assistantStore.clear();
+    inputEl?.focus();
+  }
   let focusTimer: ReturnType<typeof setTimeout> | null = null;
   let undoing = $state(false);
 
@@ -116,7 +132,7 @@
         bind:this={inputEl}
         bind:value={input}
         onkeydown={onInputKey}
-        placeholder="Find photos..."
+        placeholder={run ? "Ask a follow-up, or something new…" : "Find photos…"}
         disabled={busy}
         aria-label="Assistant request"
       />
@@ -131,7 +147,35 @@
 
     {#if run || activity.length > 0}
       <section class="thread">
+        {#each assistantStore.turns as turn, i (i)}
+          <div class="past">
+            <p class="past-request">{turn.message}</p>
+            {#if turn.summary}<p class="past-summary">{turn.summary}</p>{/if}
+          </div>
+        {/each}
         {#if run}<div class="request">{run.message}</div>{/if}
+        {#if run?.follows_up}
+          <div class="context">
+            <CornerDownRight size={13} strokeWidth={1.75} />
+            <span>Building on “{run.follows_up}”</span>
+            <button class="link-button" onclick={startFresh} disabled={busy}>Start fresh</button>
+          </div>
+        {/if}
+        {#if steps.length > 0}
+          <ol class="steps" aria-label="What the Assistant did">
+            {#each steps as step, i (i)}
+              <li class:current={busy && i === steps.length - 1}>
+                <span class="mark" aria-hidden="true"></span>{step.label}
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        {#if understood.length > 0}
+          <div class="understood" aria-label="What the Assistant understood">
+            <span class="understood-label">Understood</span>
+            {#each understood as item, i (i)}<span class="tag">{item}</span>{/each}
+          </div>
+        {/if}
         {#if run?.response}<div class="response">{@html responseHtml(run.response)}</div>{/if}
         {#if run?.clarification_options?.length}
           <div class="choices" aria-label="Clarification options">
@@ -142,18 +186,13 @@
             {/each}
           </div>
         {/if}
-        <ol>
-          {#each activity as item}
-            <li>{item.label}</li>
-          {/each}
-        </ol>
       </section>
 
       {#if run && preview}
         <section class="preview">
           <div class="preview-head">
             <div>
-              <h3>{preview.album_name}</h3>
+              <h3>{previewTitle}</h3>
               <p>{preview.photo_count.toLocaleString()} {preview.photo_count === 1 ? "photo" : "photos"}</p>
             </div>
             {#if run.status === "waiting_for_approval"}
@@ -163,6 +202,7 @@
             {/if}
           </div>
 
+          {#if understood.length === 0}
           <div class="filters">
             {#each preview.people as person}
               <span>{person.name}</span>
@@ -175,6 +215,7 @@
             {#if preview.people_only}<span>only these people</span>{/if}
             {#if preview.semantic_text}<span>{preview.semantic_text}</span>{/if}
           </div>
+          {/if}
 
           <div class="samples">
             {#each preview.sample as photo}
@@ -210,13 +251,13 @@
       {/if}
 
       <footer>
-        {#if run && run.status !== "completed" && run.status !== "stopped" && run.status !== "failed"}
+        {#if busy}
           <button class="ghost danger-soft" onclick={() => assistantStore.stop()}>
             <StopCircle size={15} strokeWidth={1.75} />
             Stop
           </button>
         {/if}
-        <button class="ghost" onclick={() => assistantStore.clear()} disabled={busy}>Clear</button>
+        <button class="ghost" onclick={startFresh} disabled={busy}>New conversation</button>
       </footer>
     {:else}
       <div class="empty">
@@ -334,13 +375,104 @@
     padding: 6px 9px;
     font-size: var(--t-sm);
   }
-  ol {
+  .past {
+    margin-bottom: var(--s-3);
+    padding-left: var(--s-3);
+    border-left: 2px solid var(--line-soft);
+    opacity: 0.75;
+  }
+  .past p {
     margin: 0;
-    padding-left: 18px;
+    font-size: var(--t-xs);
+  }
+  .past-request {
+    color: var(--ink-soft);
+  }
+  .past-summary {
     color: var(--ink-muted);
-    font-size: var(--t-sm);
-    display: grid;
+    margin-top: 2px;
+  }
+  .context {
+    display: flex;
+    align-items: center;
     gap: 6px;
+    margin: calc(var(--s-2) * -1) 0 var(--s-3);
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+  }
+  .context span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .link-button {
+    padding: 0;
+    background: none;
+    border: none;
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .link-button:hover:not(:disabled) {
+    color: var(--accent);
+  }
+  .steps {
+    list-style: none;
+    margin: 0 0 var(--s-3);
+    padding: 0;
+    display: grid;
+    gap: 5px;
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+  }
+  .steps li {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    animation: step-in 200ms var(--ease-out, ease-out);
+  }
+  @keyframes step-in {
+    from { opacity: 0; transform: translateY(2px); }
+  }
+  .mark {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-faint);
+    flex-shrink: 0;
+  }
+  .steps li.current {
+    color: var(--ink);
+  }
+  .steps li.current .mark {
+    background: var(--accent);
+    animation: step-pulse 1.1s var(--ease, ease) infinite;
+  }
+  @keyframes step-pulse {
+    50% { transform: scale(1.6); opacity: 0.55; }
+  }
+  .understood {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin: 0 0 var(--s-3);
+  }
+  .understood-label {
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+    margin-right: 2px;
+  }
+  .tag {
+    padding: 2px 8px;
+    font-size: var(--t-xs);
+    color: var(--ink);
+    background: var(--accent-ghost);
+    border-radius: 999px;
   }
   .preview {
     overflow-y: auto;
