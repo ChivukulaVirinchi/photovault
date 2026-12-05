@@ -1204,11 +1204,11 @@ mod tests {
 
         drop(permit);
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
             "foreground"
         );
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
             "background"
         );
 

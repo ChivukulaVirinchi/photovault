@@ -6,6 +6,7 @@
 use tauri::Manager;
 
 pub mod commands;
+pub mod drive_watch;
 pub mod dto;
 pub mod error;
 pub mod events;

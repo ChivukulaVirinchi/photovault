@@ -185,13 +185,17 @@
     jobs.install().catch((e) => console.warn("job event subscription failed", e));
     let stopSetup: (() => void) | undefined;
     let stopReconcile: (() => void) | undefined;
+    let stopDrive: (() => void) | undefined;
     let disposed = false;
     libraryStore.listenForReconcile().then((stop) => { if (disposed) stop(); else stopReconcile = stop; })
       .catch((e) => console.warn("reconcile subscription failed", e));
+    libraryStore.listenForDrive().then((stop) => { if (disposed) stop(); else stopDrive = stop; })
+      .catch((e) => console.warn("drive subscription failed", e));
     assetSetup.install().then((stop) => { if (disposed) stop(); else stopSetup = stop; })
       .catch((e) => console.warn("asset setup subscription failed", e));
     return () => {
       disposed = true;
+      stopDrive?.();
       stopSetup?.();
       stopReconcile?.();
       window.removeEventListener("hashchange", parseHash);
@@ -324,6 +328,17 @@
 {:else}
   {#key `${libraryStore.driveRoot}:${libraryStore.session}`}
     <div class="shell">
+      {#if libraryStore.disconnected}
+        <div class="drive-gone" role="alertdialog" aria-modal="true" aria-labelledby="drive-gone-title">
+          <div class="drive-card">
+            <span class="waiting" aria-hidden="true"></span>
+            <h2 id="drive-gone-title">Your drive disconnected</h2>
+            <p>Reconnect it and Smriti will carry on where it left off. Nothing has been lost.</p>
+            <p class="drive-path mono">{libraryStore.driveRoot}</p>
+            <button class="ghost" onclick={() => libraryStore.close()}>Open another library</button>
+          </div>
+        </div>
+      {/if}
       <Sidebar current={route.path} />
       <div class="main">
         {#if visitedTabs.has("/timeline")}
@@ -417,5 +432,55 @@
   .no-library-main {
     height: 100vh;
     background: var(--bg);
+  }
+  .drive-gone {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: grid;
+    place-items: center;
+    padding: var(--s-5);
+    background: color-mix(in oklab, var(--bg) 72%, transparent);
+    backdrop-filter: blur(10px);
+    animation: drive-fade 220ms var(--ease);
+  }
+  @keyframes drive-fade { from { opacity: 0; } }
+  .drive-card {
+    max-width: 440px;
+    padding: var(--s-6);
+    text-align: center;
+    background: var(--bg-paper);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg, 12px);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+  }
+  .drive-card h2 {
+    margin: var(--s-3) 0 var(--s-2);
+    font-family: var(--font-display);
+    font-weight: 500;
+    font-size: var(--t-xl);
+    color: var(--ink);
+  }
+  .drive-card p {
+    margin: 0 0 var(--s-3);
+    color: var(--ink-soft);
+    line-height: 1.5;
+  }
+  .drive-card .drive-path {
+    font-size: var(--t-xs);
+    color: var(--ink-muted);
+    overflow-wrap: anywhere;
+  }
+  .waiting {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: drive-wait 1.6s var(--ease) infinite;
+  }
+  @keyframes drive-wait {
+    0%, 100% { opacity: 0.35; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.15); }
   }
 </style>

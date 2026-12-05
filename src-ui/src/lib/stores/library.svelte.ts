@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { library } from "../api/library";
 import { resetThumbnailRequests } from "../thumbnailRequest";
 import { setLocalCacheRoot } from "../thumbnail";
@@ -205,6 +206,29 @@ class LibraryStore {
     }
   }
 
+  /// The open library's drive was unplugged or went to sleep. Smriti waits
+  /// for it, then reopens the library and carries on.
+  disconnected = $state(false);
+
+  /// Subscribe to the drive going away and coming back, for the app's life.
+  async listenForDrive(): Promise<() => void> {
+    const same = (a: string | null, b: string) =>
+      !!a && a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+    const stops = await Promise.all([
+      listen<{ drive_root: string }>("library:disconnected", ({ payload }) => {
+        if (same(this.driveRoot, payload.drive_root)) this.disconnected = true;
+      }),
+      listen<{ drive_root: string }>("library:reconnected", async ({ payload }) => {
+        const root = this.driveRoot;
+        if (!this.disconnected || !root || !same(root, payload.drive_root)) return;
+        this.disconnected = false;
+        // Fresh database handles and a quiet check for changes.
+        await this.open(root);
+      }),
+    ]);
+    return () => stops.forEach((stop) => stop());
+  }
+
   /// Subscribe to `scan:reconciled` for the lifetime of the app.
   listenForReconcile() {
     return events.onScanReconciled((r) => this.applyReconcile(r));
@@ -247,6 +271,7 @@ class LibraryStore {
   }
 
   async close() {
+    this.disconnected = false;
     resetThumbnailRequests();
     const seq = ++this.seq;
     await library.close();

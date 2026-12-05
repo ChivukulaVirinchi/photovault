@@ -37,6 +37,10 @@ pub const EV_TAKEOUT_PROGRESS: &str = "takeout:progress";
 pub const EV_TAKEOUT_COMPLETE: &str = "takeout:complete";
 pub const EV_ASSISTANT_ACTIVITY: &str = "assistant:activity";
 pub const EV_UPDATE_PROGRESS: &str = "update:progress";
+/// The open library's folder went away (a drive unplugged or asleep).
+pub const EV_LIBRARY_DISCONNECTED: &str = "library:disconnected";
+/// ...and is back.
+pub const EV_LIBRARY_RECONNECTED: &str = "library:reconnected";
 
 /// Generic progress payload used by most jobs that don't need
 /// stage-specific fields.

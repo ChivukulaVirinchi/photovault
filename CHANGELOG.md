@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- An external drive that disconnects (unplugged, asleep, a loose cable) no
+  longer closes Smriti. It pauses its work, says the drive disconnected, and
+  carries on when the drive is back. Libraries on external drives no longer
+  memory-map their database, which is what turned a lost drive into a crash.
 - Putting a face with someone after once saying "not them" now sticks:
   the old "not them" no longer keeps clustering and "Find more like this"
   working against the correction.

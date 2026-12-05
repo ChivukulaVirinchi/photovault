@@ -121,9 +121,19 @@ impl Database {
         // Temp tables in memory
         conn.pragma_update(None, "temp_store", "MEMORY")?;
 
-        // Memory-map up to 256MB. Never over a network: another client's
-        // writes would not show up in the mapped pages.
-        conn.pragma_update(None, "mmap_size", if network { 0 } else { 268435456 })?;
+        // Memory-map up to 256MB, on the computer's own disk only. Never over
+        // a network: another client's writes would not show up in the mapped
+        // pages. Never on an external drive: if it disconnects, touching a
+        // mapped page kills the process outright (an in-page error), where a
+        // normal read just fails and Smriti can wait for the drive.
+        let external = conn
+            .path()
+            .is_some_and(|p| crate::services::cache_location::on_external_drive(Path::new(p)));
+        conn.pragma_update(
+            None,
+            "mmap_size",
+            if network || external { 0 } else { 268435456 },
+        )?;
 
         // Foreign key enforcement
         conn.pragma_update(None, "foreign_keys", "ON")?;

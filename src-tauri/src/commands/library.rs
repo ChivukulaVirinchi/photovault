@@ -353,6 +353,7 @@ pub async fn library_open(
     let semantic_runner = open_library.semantic_runner.clone();
     let maintenance_cancel = open_library.maintenance_cancel.clone();
     let maintenance_db = open_library.db.clone();
+    crate::drive_watch::watch(app.clone(), drive_root.clone(), open_library.session_id);
     *guard = Some(open_library);
     drop(guard);
     state.assistant.lock().await.sessions.clear();
