@@ -23,6 +23,29 @@ impl FaceProcessor {
     pub fn run_clustering(
         face_repo: &FaceRepo,
         clustering_threshold: f32,
+        _resolver_weights: crate::ml::ResolverWeights,
+    ) -> Result<usize, String> {
+        let started = std::time::Instant::now();
+        let groups = super::regroup::regroup(face_repo.conn, clustering_threshold)?;
+        face_repo
+            .refresh_all_galleries()
+            .map_err(|e| format!("Failed to refresh galleries: {}", e))?;
+        face_repo
+            .normalize_cluster_stats()
+            .map_err(|e| format!("Failed to refresh people counts: {}", e))?;
+        tracing::info!(
+            "Face grouping: {} people seen more than once, in {:.1}s",
+            groups,
+            started.elapsed().as_secs_f64()
+        );
+        Ok(groups)
+    }
+
+    /// The previous incremental grouping, kept for comparison runs.
+    #[allow(dead_code)]
+    pub(crate) fn run_clustering_incremental(
+        face_repo: &FaceRepo,
+        clustering_threshold: f32,
         resolver_weights: crate::ml::ResolverWeights,
     ) -> Result<usize, String> {
         let mut assigned_to_existing = 0usize;

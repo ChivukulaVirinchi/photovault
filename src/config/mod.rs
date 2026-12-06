@@ -230,7 +230,7 @@ impl Default for AppConfig {
             theme: AppTheme::Dark,
             thumbnail_size: 500,
             face_detection_confidence: 0.25,
-            face_clustering_threshold: 0.30,
+            face_clustering_threshold: 0.50,
             burst_time_window_seconds: 3,
             trash_auto_delete_days: 30,
             scan_hidden_folders: false,
@@ -256,7 +256,7 @@ impl Default for AppConfig {
             thumbnail_cache_gb: default_thumbnail_cache_gb(),
             local_caches: Default::default(),
             caches_kept_in_library: Default::default(),
-            config_version: 4,
+            config_version: 5,
             face_embedder_model: default_face_embedder_model(),
             assistant_enabled: false,
             ai_features_enabled: false,
@@ -356,6 +356,14 @@ impl AppConfig {
                 self.assistant_model = default_assistant_model();
             }
             self.config_version = 4;
+        }
+        if self.config_version < 5 {
+            // v5: grouping now compares groups by average similarity, which
+            // the old default (0.30) made far too strict: it split people.
+            if (self.face_clustering_threshold - 0.30).abs() < 0.001 {
+                self.face_clustering_threshold = 0.50;
+            }
+            self.config_version = 5;
         }
     }
 
@@ -569,7 +577,25 @@ mod tests {
 
         cfg.migrate_config_defaults();
 
-        assert_eq!(cfg.config_version, 4);
+        assert_eq!(cfg.config_version, 5);
         assert_eq!(cfg.face_embedder_model, default_face_embedder_model());
+    }
+
+    #[test]
+    fn old_default_grouping_threshold_moves_but_a_chosen_one_stays() {
+        let mut old = AppConfig {
+            config_version: 4,
+            face_clustering_threshold: 0.30,
+            ..Default::default()
+        };
+        old.migrate_config_defaults();
+        assert_eq!(old.face_clustering_threshold, 0.50);
+        let mut chosen = AppConfig {
+            config_version: 4,
+            face_clustering_threshold: 0.45,
+            ..Default::default()
+        };
+        chosen.migrate_config_defaults();
+        assert_eq!(chosen.face_clustering_threshold, 0.45);
     }
 }

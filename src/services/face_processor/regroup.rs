@@ -1,0 +1,701 @@
+//! Grouping faces into people.
+//!
+//! Each run regroups every face the user hasn't vouched for, from scratch,
+//! instead of only placing new faces. Placing faces one batch at a time locked
+//! early mistakes in: a person split in an early batch stayed split, and each
+//! fragment then blocked the others as a "close runner-up".
+//!
+//! 1. Only faces the model can be trusted on build groups: sharp enough, and
+//!    big enough in the photo. Blurry, tiny faces look a little like everyone,
+//!    so letting them in chains different people together through them.
+//! 2. Those faces are grouped by average similarity: two groups join when
+//!    their faces are alike on average, not just one close pair. Each face only
+//!    compares itself with its nearest few dozen, so this scales to big
+//!    libraries.
+//! 3. Blurry and tiny faces then join a group only on a strong, clear match.
+//!    Otherwise they stay on their own, in "seen once".
+//!
+//! People the user named or kept out of memories, and faces they confirmed,
+//! stay where they are: they
+//! anchor their group, and two of them are never joined. Two faces from the
+//! same photo are never put together, nor groups the user said are different
+//! people, nor a face into a person it was taken out of.
+
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+use rusqlite::{params, Connection};
+
+/// Faces sharper than this (variance of the Laplacian on the 112px aligned
+/// crop) are clear enough to build groups. The bottom quarter of a real
+/// library sat below it, and that quarter caused most wrong joins.
+pub const GOOD_SHARPNESS: f32 = 150.0;
+/// ... and at least this wide in the photo, in pixels.
+pub const GOOD_WIDTH_PX: f32 = 90.0;
+/// How many nearest faces each face compares itself with.
+const NEIGHBOURS: usize = 40;
+/// A blurry face joins a group only this close to its three nearest members...
+const WEAK_JOIN: f32 = 0.65;
+/// ... and only this much closer than to any other group.
+const WEAK_MARGIN: f32 = 0.10;
+
+/// Turn the Settings value (a distance, lower = stricter) into the average
+/// similarity two groups need to be one person.
+pub fn join_similarity(clustering_threshold: f32) -> f32 {
+    (1.0 - clustering_threshold).clamp(0.40, 0.70)
+}
+
+struct Face {
+    id: i64,
+    photo: i64,
+    cluster: Option<i64>,
+    /// Named person or confirmed face: it stays where it is.
+    fixed: bool,
+    good: bool,
+    v: Vec<f32>,
+}
+
+#[derive(Default)]
+struct Group {
+    members: Vec<usize>,
+    /// The person every fixed member belongs to.
+    anchor: Option<i64>,
+    photos: HashSet<i64>,
+    /// Current clusters of the members.
+    origins: HashSet<i64>,
+    /// Clusters this group must not join: user-made "not the same person"
+    /// marks, and people a member was taken out of.
+    forbidden: HashSet<i64>,
+    /// Similarity sum and count of the known face pairs to other groups.
+    links: HashMap<usize, (f32, u32)>,
+}
+
+impl Group {
+    fn compatible(&self, other: &Group) -> bool {
+        if let (Some(a), Some(b)) = (self.anchor, other.anchor) {
+            if a != b {
+                return false;
+            }
+        }
+        if !self.photos.is_disjoint(&other.photos) {
+            return false;
+        }
+        self.forbidden.is_disjoint(&other.origins) && other.forbidden.is_disjoint(&self.origins)
+    }
+}
+
+struct Candidate {
+    sim: f32,
+    a: usize,
+    b: usize,
+}
+impl PartialEq for Candidate {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for Candidate {}
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Candidate {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.sim
+            .total_cmp(&o.sim)
+            .then_with(|| o.a.cmp(&self.a))
+            .then_with(|| o.b.cmp(&self.b))
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
+                f.bbox_width * MAX(COALESCE(p.width, 0), COALESCE(p.height, 0)),
+                COALESCE(c.is_user_named, 0) = 1 OR c.name IS NOT NULL
+                  OR EXISTS (SELECT 1 FROM memory_blocks mb
+                              WHERE mb.kind = 'person' AND mb.target_key = CAST(c.id AS TEXT))
+           FROM faces f
+           JOIN photos p ON p.id = f.photo_id
+           LEFT JOIN face_clusters c ON c.id = f.cluster_id
+          WHERE COALESCE(f.user_confirmed, 0) >= 0
+          ORDER BY f.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let bytes: Vec<u8> = r.get(4)?;
+        let cluster: Option<i64> = r.get(2)?;
+        let confirmed: i64 = r.get::<_, Option<i64>>(3)?.unwrap_or(0);
+        let sharpness: Option<f64> = r.get(5)?;
+        let width: Option<f64> = r.get(6)?;
+        let named: bool = r.get::<_, Option<bool>>(7)?.unwrap_or(false);
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            cluster,
+            (confirmed == 1 || named) && cluster.is_some(),
+            bytes,
+            sharpness,
+            width,
+        ))
+    })?;
+    let mut faces = Vec::new();
+    for row in rows {
+        let (id, photo, cluster, fixed, bytes, sharpness, width) = row?;
+        let Some(e) = crate::ml::FaceEmbedding::from_bytes(&bytes) else {
+            continue;
+        };
+        let mut v: Vec<f32> = e.vector.to_vec();
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if n > 0.0 {
+            v.iter_mut().for_each(|x| *x /= n);
+        }
+        // A photo without a recorded size isn't held against its faces.
+        let wide = match width {
+            Some(w) if w > 0.0 => w as f32 >= GOOD_WIDTH_PX,
+            _ => true,
+        };
+        let sharp = sharpness
+            .map(|s| s as f32 >= GOOD_SHARPNESS)
+            .unwrap_or(false);
+        faces.push(Face {
+            id,
+            photo,
+            cluster,
+            fixed,
+            good: sharp && wide,
+            v,
+        });
+    }
+    Ok(faces)
+}
+
+fn load_pairs(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// Each face's nearest neighbours among `nodes`, as (i, j, similarity) with
+/// i < j, keeping only pairs that could plausibly be one person.
+fn neighbour_pairs(faces: &[Face], nodes: &[usize], floor: f32) -> HashMap<(usize, usize), f32> {
+    let mut pairs = HashMap::new();
+    let mut row: Vec<(f32, usize)> = Vec::with_capacity(nodes.len());
+    for &i in nodes {
+        row.clear();
+        for &j in nodes {
+            if i != j {
+                let s = dot(&faces[i].v, &faces[j].v);
+                if s >= floor {
+                    row.push((s, j));
+                }
+            }
+        }
+        if row.len() > NEIGHBOURS {
+            row.select_nth_unstable_by(NEIGHBOURS, |a, b| b.0.total_cmp(&a.0));
+            row.truncate(NEIGHBOURS);
+        }
+        for &(s, j) in row.iter() {
+            pairs.insert((i.min(j), i.max(j)), s);
+        }
+    }
+    pairs
+}
+
+/// Regroup the library. Returns how many groups of two or more there are now.
+pub fn regroup(conn: &Connection, clustering_threshold: f32) -> Result<usize, String> {
+    let err = |e: rusqlite::Error| format!("Face grouping failed: {e}");
+    let join = join_similarity(clustering_threshold);
+    let faces = load_faces(conn).map_err(err)?;
+    if faces.is_empty() {
+        return Ok(0);
+    }
+
+    let mut forbid: HashMap<i64, HashSet<i64>> = HashMap::new();
+    for (a, b) in load_pairs(
+        conn,
+        "SELECT cluster_a_id, cluster_b_id FROM cluster_cannot_merge",
+    )
+    .map_err(err)?
+    {
+        forbid.entry(a).or_default().insert(b);
+        forbid.entry(b).or_default().insert(a);
+    }
+    let mut negatives: HashMap<i64, HashSet<i64>> = HashMap::new();
+    for (face, cluster) in
+        load_pairs(conn, "SELECT face_id, not_cluster_id FROM face_negatives").map_err(err)?
+    {
+        negatives.entry(face).or_default().insert(cluster);
+    }
+
+    // One group per face to start; fixed faces of one person start together.
+    let mut groups: Vec<Group> = Vec::with_capacity(faces.len());
+    let mut group_of: Vec<usize> = Vec::with_capacity(faces.len());
+    let mut anchor_group: HashMap<i64, usize> = HashMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        let g = match (f.fixed, f.cluster) {
+            (true, Some(c)) => *anchor_group.entry(c).or_insert_with(|| {
+                groups.push(Group {
+                    anchor: Some(c),
+                    ..Group::default()
+                });
+                groups.len() - 1
+            }),
+            _ => {
+                groups.push(Group::default());
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[g];
+        group.members.push(i);
+        group.photos.insert(f.photo);
+        if let Some(c) = f.cluster {
+            group.origins.insert(c);
+            if let Some(no) = forbid.get(&c) {
+                group.forbidden.extend(no);
+            }
+        }
+        if let Some(no) = negatives.get(&f.id) {
+            group.forbidden.extend(no);
+        }
+        group_of.push(g);
+    }
+    // Free faces carry their old cluster as an origin, so a "not the same
+    // person" mark made on an unnamed group still keeps its faces apart.
+
+    // Build groups from the clear faces.
+    let nodes: Vec<usize> = (0..faces.len()).filter(|&i| faces[i].good).collect();
+    let floor = join - 0.15;
+    let pairs = neighbour_pairs(&faces, &nodes, floor);
+    for (&(i, j), &s) in &pairs {
+        let (a, b) = (group_of[i], group_of[j]);
+        if a == b {
+            continue;
+        }
+        let e = groups[a].links.entry(b).or_insert((0.0, 0));
+        e.0 += s;
+        e.1 += 1;
+        let e = groups[b].links.entry(a).or_insert((0.0, 0));
+        e.0 += s;
+        e.1 += 1;
+    }
+    let mut alive = vec![true; groups.len()];
+    let mut heap = BinaryHeap::new();
+    for (a, g) in groups.iter().enumerate() {
+        for (&b, &(sum, n)) in &g.links {
+            if a < b {
+                heap.push(Candidate {
+                    sim: sum / n as f32,
+                    a,
+                    b,
+                });
+            }
+        }
+    }
+    while let Some(Candidate { sim, a, b }) = heap.pop() {
+        if sim < join {
+            break;
+        }
+        if !alive[a] || !alive[b] {
+            continue;
+        }
+        // Skip stale entries: the pair's average has changed since.
+        match groups[a].links.get(&b) {
+            Some(&(sum, n)) if (sum / n as f32 - sim).abs() < 1e-6 => {}
+            _ => continue,
+        }
+        if !groups[a].compatible(&groups[b]) {
+            continue;
+        }
+        let other = std::mem::take(&mut groups[b]);
+        alive[b] = false;
+        let ga = &mut groups[a];
+        ga.anchor = ga.anchor.or(other.anchor);
+        ga.photos.extend(other.photos);
+        ga.origins.extend(other.origins);
+        ga.forbidden.extend(other.forbidden);
+        for &m in &other.members {
+            group_of[m] = a;
+        }
+        ga.members.extend(other.members);
+        ga.links.remove(&b);
+        let mut touched = Vec::new();
+        for (o, (sum, n)) in other.links {
+            if o == a {
+                continue;
+            }
+            let e = groups[a].links.entry(o).or_insert((0.0, 0));
+            e.0 += sum;
+            e.1 += n;
+            touched.push((o, *e));
+        }
+        for (o, link) in touched {
+            groups[o].links.remove(&b);
+            groups[o].links.insert(a, link);
+            heap.push(Candidate {
+                sim: link.0 / link.1 as f32,
+                a: a.min(o),
+                b: a.max(o),
+            });
+        }
+    }
+
+    // Blurry and tiny faces join only on a strong, clear match.
+    let targets: Vec<usize> = (0..groups.len())
+        .filter(|&g| alive[g] && (groups[g].members.len() >= 3 || groups[g].anchor.is_some()))
+        .collect();
+    for i in 0..faces.len() {
+        let f = &faces[i];
+        let own = group_of[i];
+        if f.fixed || f.good || groups[own].members.len() > 1 {
+            continue;
+        }
+        let mut best: (f32, Option<usize>) = (f32::MIN, None);
+        let mut second = f32::MIN;
+        for &g in &targets {
+            if g == own || !groups[g].compatible(&groups[own]) {
+                continue;
+            }
+            let mut sims: Vec<f32> = groups[g]
+                .members
+                .iter()
+                .map(|&m| dot(&faces[m].v, &f.v))
+                .collect();
+            let k = sims.len().min(3);
+            sims.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+            let score = sims[..k].iter().sum::<f32>() / k as f32;
+            if score > best.0 {
+                second = best.0;
+                best = (score, Some(g));
+            } else if score > second {
+                second = score;
+            }
+        }
+        if let (s, Some(g)) = best {
+            if s >= WEAK_JOIN && s - second.max(0.0) >= WEAK_MARGIN {
+                let lone = std::mem::take(&mut groups[own]);
+                alive[own] = false;
+                let gg = &mut groups[g];
+                gg.photos.extend(lone.photos);
+                gg.origins.extend(lone.origins);
+                gg.forbidden.extend(lone.forbidden);
+                gg.members.push(i);
+                group_of[i] = g;
+            }
+        }
+    }
+
+    write_groups(conn, &faces, &groups, &alive).map_err(err)
+}
+
+/// Save the groups, keeping cluster ids where a group is mostly an existing
+/// cluster, so names, hidden people and review state stay put.
+fn write_groups(
+    conn: &Connection,
+    faces: &[Face],
+    groups: &[Group],
+    alive: &[bool],
+) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let named: HashSet<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM face_clusters WHERE COALESCE(is_user_named, 0) = 1 OR name IS NOT NULL",
+        )?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids
+    };
+
+    // Biggest groups pick their id first.
+    let mut order: Vec<usize> = (0..groups.len()).filter(|&g| alive[g]).collect();
+    order.sort_by_key(|&g| std::cmp::Reverse(groups[g].members.len()));
+    let mut taken: HashSet<i64> = groups
+        .iter()
+        .zip(alive)
+        .filter_map(|(g, &a)| if a { g.anchor } else { None })
+        .collect();
+    let mut target: Vec<Option<i64>> = vec![None; groups.len()];
+    for &g in &order {
+        if let Some(a) = groups[g].anchor {
+            target[g] = Some(a);
+            continue;
+        }
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for &m in &groups[g].members {
+            if let Some(c) = faces[m].cluster {
+                if !named.contains(&c) {
+                    *counts.entry(c).or_default() += 1;
+                }
+            }
+        }
+        let mut counts: Vec<(i64, usize)> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        if let Some(&(c, _)) = counts.iter().find(|(c, _)| !taken.contains(c)) {
+            taken.insert(c);
+            target[g] = Some(c);
+        }
+    }
+
+    let mut moved_to: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
+    let mut multi = 0usize;
+    for &g in &order {
+        let id = match target[g] {
+            Some(id) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO face_clusters (face_count, photo_count) VALUES (0, 0)",
+                    [],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        if groups[g].members.len() > 1 {
+            multi += 1;
+        }
+        for &m in &groups[g].members {
+            let f = &faces[m];
+            if f.cluster != Some(id) {
+                if let Some(old) = f.cluster {
+                    *moved_to.entry(old).or_default().entry(id).or_default() += 1;
+                }
+                tx.execute(
+                    "UPDATE faces SET cluster_id = ?1 WHERE id = ?2",
+                    params![id, f.id],
+                )?;
+            }
+        }
+    }
+
+    // Clusters nobody is left in: carry the user's marks over to where most
+    // of their faces went, then remove them.
+    let empty: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM face_clusters c
+              WHERE NOT EXISTS (SELECT 1 FROM faces f WHERE f.cluster_id = c.id)
+                AND COALESCE(c.is_user_named, 0) = 0 AND c.name IS NULL",
+        )?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids
+    };
+    for old in empty {
+        if let Some(new) = moved_to.get(&old).and_then(|m| {
+            m.iter()
+                .max_by_key(|(id, n)| (**n, -**id))
+                .map(|(id, _)| *id)
+        }) {
+            tx.execute(
+                "UPDATE OR IGNORE cluster_cannot_merge SET cluster_a_id = ?2 WHERE cluster_a_id = ?1",
+                params![old, new],
+            )?;
+            tx.execute(
+                "UPDATE OR IGNORE cluster_cannot_merge SET cluster_b_id = ?2 WHERE cluster_b_id = ?1",
+                params![old, new],
+            )?;
+            tx.execute(
+                "UPDATE OR IGNORE face_negatives SET not_cluster_id = ?2 WHERE not_cluster_id = ?1",
+                params![old, new],
+            )?;
+        }
+        for sql in [
+            "DELETE FROM cluster_cannot_merge WHERE cluster_a_id = ?1 OR cluster_b_id = ?1",
+            "DELETE FROM face_negatives WHERE not_cluster_id = ?1",
+            "DELETE FROM face_review_queue WHERE candidate_cluster_id = ?1",
+            "DELETE FROM photo_inferred_identities WHERE cluster_id = ?1",
+            "DELETE FROM person_gallery_embeddings WHERE cluster_id = ?1",
+            "DELETE FROM face_clusters WHERE id = ?1",
+        ] {
+            tx.execute(sql, params![old])?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM cluster_cannot_merge WHERE cluster_a_id = cluster_b_id",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(multi)
+}
+
+/// Measure sharpness for faces found before it was stored, from their saved
+/// crops. Faces whose crop is missing stay unmeasured (and count as blurry).
+pub fn backfill_sharpness(
+    conn: &Connection,
+    faces_dir: &std::path::Path,
+) -> rusqlite::Result<usize> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM faces WHERE sharpness IS NULL")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids
+    };
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut done = 0;
+    for id in ids {
+        let Ok(img) = image::open(faces_dir.join(format!("{id}.jpg"))) else {
+            continue;
+        };
+        let s = super::FaceProcessor::laplacian_variance(&img.to_rgb8());
+        tx.execute(
+            "UPDATE faces SET sharpness = ?1 WHERE id = ?2",
+            params![s, id],
+        )?;
+        done += 1;
+    }
+    tx.commit()?;
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::create_schema;
+
+    /// A face of person `who` (0, 1, ...): their own direction, plus a little
+    /// of a direction shared by everyone, and a per-face wobble.
+    fn embedding(who: usize, wobble: usize, toward: Option<(usize, f32)>) -> Vec<u8> {
+        let mut v = vec![0f32; 512];
+        v[who] = 1.0;
+        v[400] = 0.3;
+        v[100 + wobble] = 0.35;
+        if let Some((other, w)) = toward {
+            v[who] = 1.0 - w;
+            v[other] = w;
+        }
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().flat_map(|x| (x / n).to_le_bytes()).collect()
+    }
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+        for id in 1..=40 {
+            conn.execute(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, width, height)
+                 VALUES (?1, ?2, ?3, ?4, 100, 4000, 3000)",
+                params![
+                    id,
+                    format!("p/{id}.jpg"),
+                    format!("{id}.jpg"),
+                    format!("h{id}")
+                ],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn face(conn: &Connection, id: i64, photo: i64, emb: Vec<u8>, sharpness: f32) {
+        conn.execute(
+            "INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
+                                embedding, confidence, sharpness)
+             VALUES (?1, ?2, 0.1, 0.1, 0.05, 0.05, ?3, 0.9, ?4)",
+            params![id, photo, emb, sharpness],
+        )
+        .unwrap();
+    }
+
+    fn cluster_of(conn: &Connection, id: i64) -> Option<i64> {
+        conn.query_row("SELECT cluster_id FROM faces WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    /// Two people, six photos each, together in photos 1-3.
+    fn two_people(conn: &Connection) {
+        for k in 0..6 {
+            face(conn, 10 + k, 1 + k, embedding(0, k as usize, None), 400.0);
+            face(
+                conn,
+                20 + k,
+                if k < 3 { 1 + k } else { 10 + k },
+                embedding(1, k as usize, None),
+                400.0,
+            );
+        }
+    }
+
+    #[test]
+    fn people_come_together_and_never_twice_from_one_photo() {
+        let conn = db();
+        two_people(&conn);
+        assert_eq!(regroup(&conn, 0.45).unwrap(), 2);
+        let a = cluster_of(&conn, 10);
+        let b = cluster_of(&conn, 20);
+        assert_ne!(a, b);
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 10 + k), a);
+            assert_eq!(cluster_of(&conn, 20 + k), b);
+        }
+        // Running again changes nothing, ids included.
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 10), a);
+        assert_eq!(cluster_of(&conn, 20), b);
+    }
+
+    #[test]
+    fn named_people_keep_their_faces_and_their_id() {
+        let conn = db();
+        conn.execute(
+            "INSERT INTO face_clusters (id, name, is_user_named) VALUES (77, 'Asha', 1)",
+            [],
+        )
+        .unwrap();
+        two_people(&conn);
+        conn.execute("UPDATE faces SET cluster_id = 77 WHERE id IN (10, 11)", [])
+            .unwrap();
+        // A face of the other person the user filed under Asha stays there.
+        conn.execute("UPDATE faces SET cluster_id = 77 WHERE id = 25", [])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 10 + k), Some(77));
+        }
+        assert_eq!(cluster_of(&conn, 25), Some(77));
+        assert_ne!(cluster_of(&conn, 20), Some(77));
+    }
+
+    #[test]
+    fn blurry_faces_join_only_on_a_clear_match() {
+        let conn = db();
+        two_people(&conn);
+        face(&conn, 30, 30, embedding(0, 7, None), 20.0);
+        // Half one person, half the other: it stays on its own.
+        face(&conn, 31, 31, embedding(0, 8, Some((1, 0.5))), 20.0);
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 30), cluster_of(&conn, 10));
+        let lone = cluster_of(&conn, 31);
+        assert!(lone.is_some());
+        assert_ne!(lone, cluster_of(&conn, 10));
+        assert_ne!(lone, cluster_of(&conn, 20));
+    }
+
+    #[test]
+    fn groups_marked_as_different_people_stay_apart() {
+        let conn = db();
+        for k in 0..6 {
+            face(&conn, 10 + k, 1 + k, embedding(0, k as usize, None), 400.0);
+        }
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id) VALUES (5), (6);
+             UPDATE faces SET cluster_id = 5 WHERE id IN (10, 11, 12);
+             UPDATE faces SET cluster_id = 6 WHERE id IN (13, 14, 15);
+             INSERT INTO cluster_cannot_merge (cluster_a_id, cluster_b_id) VALUES (5, 6);",
+        )
+        .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 10), Some(5));
+        assert_eq!(cluster_of(&conn, 13), Some(6));
+        assert_eq!(cluster_of(&conn, 15), Some(6));
+    }
+}

@@ -136,6 +136,7 @@ struct ProcessedPhotoSummary {
 struct FaceInsert {
     bbox_normalized: (f32, f32, f32, f32),
     confidence: f32,
+    sharpness: f32,
     embedding: FaceEmbedding,
     aligned_face: image::RgbImage,
 }
@@ -184,6 +185,14 @@ impl FaceProcessor {
             .map_err(|e| format!("Failed to get unprocessed photos: {}", e))?;
 
         let inferred_repo = InferredIdentityRepo::new(&db.conn);
+
+        // Faces found before sharpness was stored get it from their crops,
+        // once, so grouping can tell clear faces from blurry ones.
+        match regroup::backfill_sharpness(&db.conn, &Self::faces_dir(drive_path)) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("Measured sharpness for {n} earlier faces"),
+            Err(e) => tracing::warn!("Could not measure earlier faces: {e}"),
+        }
 
         let total = unprocessed.len();
         if total == 0 {
@@ -594,7 +603,7 @@ impl FaceProcessor {
                     // Collect faces that pass quality gates, then embed as a single
                     // batch. Group photos can have 8+ faces; batching eliminates
                     // 3-5 separate ONNX sessions into one.
-                    let mut qualifying: Vec<(usize, &image::RgbImage)> = Vec::new();
+                    let mut qualifying: Vec<(usize, &image::RgbImage, f32)> = Vec::new();
                     for (fi, face) in detected.iter().enumerate() {
                         if cancel.load(Ordering::Relaxed) {
                             break;
@@ -624,12 +633,12 @@ impl FaceProcessor {
                             rejected_yaw.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
-                        qualifying.push((fi, aligned));
+                        qualifying.push((fi, aligned, sharpness));
                     }
 
                     let crops: Vec<image::RgbImage> = qualifying
                         .iter()
-                        .map(|(_, a)| (*a).clone())
+                        .map(|(_, a, _)| (*a).clone())
                         .collect();
                     let batch_embs = if crops.is_empty() {
                         Vec::new()
@@ -643,11 +652,12 @@ impl FaceProcessor {
                     };
 
                     let mut face_inserts = Vec::new();
-                    for (bi, &(fi, _aligned)) in qualifying.iter().enumerate() {
+                    for (bi, &(fi, _aligned, sharpness)) in qualifying.iter().enumerate() {
                         if let Some(embedding) = batch_embs.get(bi).and_then(|e: &Option<FaceEmbedding>| e.clone()) {
                             face_inserts.push(FaceInsert {
                                 bbox_normalized: detected[fi].bbox_normalized,
                                 confidence: detected[fi].confidence,
+                                sharpness,
                                 embedding,
                                 aligned_face: detected[fi].aligned_face.clone().unwrap_or_default(),
                             });
@@ -972,7 +982,7 @@ impl FaceProcessor {
 
     /// Laplacian-of-gaussian-style blur measure on a 112x112 aligned crop.
     /// Higher = sharper. Very blurry faces score near 0.
-    fn laplacian_variance(img: &image::RgbImage) -> f32 {
+    pub(crate) fn laplacian_variance(img: &image::RgbImage) -> f32 {
         let w = img.width() as i32;
         let h = img.height() as i32;
         if w < 3 || h < 3 {
@@ -1210,8 +1220,8 @@ fn flush_result_chunk(
                 INSERT INTO faces (
                     photo_id,
                     bbox_x, bbox_y, bbox_width, bbox_height,
-                    confidence, embedding
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    confidence, embedding, sharpness
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 "#,
                 rusqlite::params![
                     result.photo_id,
@@ -1221,6 +1231,7 @@ fn flush_result_chunk(
                     face.bbox_normalized.3,
                     face.confidence,
                     face.embedding.to_bytes(),
+                    face.sharpness,
                 ],
             ) {
                 Ok(_) => {
@@ -1275,6 +1286,7 @@ fn flush_result_chunk(
 
 mod clustering;
 mod manual;
+pub mod regroup;
 
 pub use manual::{iou, ManualFace, ManualFaceError, SoftCrop};
 
