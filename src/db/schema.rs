@@ -189,6 +189,9 @@ CREATE TABLE IF NOT EXISTS face_clusters (
     -- 1 if the user has explicitly named/confirmed this cluster
     is_user_named INTEGER DEFAULT 0,
 
+    -- 1 once the user put faces together by hand (a merge): kept as one
+    user_kept INTEGER NOT NULL DEFAULT 0,
+
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 

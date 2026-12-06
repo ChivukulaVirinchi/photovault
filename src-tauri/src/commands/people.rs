@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use rusqlite::OptionalExtension;
 use smriti::db::face_repo::{
@@ -328,6 +328,72 @@ pub async fn people_unclustered_faces(
     })
 }
 
+/// Regroup people in the background shortly after the user corrects a face,
+/// so the correction carries through: a face taken out of a person can land
+/// with whoever it really is, and pieces of a person merged by hand pull in
+/// the rest. Several quick corrections share one run; a face scan in progress
+/// regroups by itself.
+pub(crate) fn regroup_soon(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    let ticket = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        if ASKED.load(Ordering::SeqCst) != ticket {
+            return; // a later correction will run it
+        }
+        let state = app.state::<AppState>();
+        if state
+            .jobs
+            .lock()
+            .await
+            .has_any_of_kind(JobKind::FaceProcessing)
+        {
+            return;
+        }
+        let Some(drive_root) = state
+            .library
+            .read()
+            .await
+            .as_ref()
+            .map(|lib| lib.drive_root.clone())
+        else {
+            return;
+        };
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            // One is under way; ask again once it's done.
+            let again = app.clone();
+            tauri::async_runtime::spawn(async move {
+                while RUNNING.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                regroup_soon(&again);
+            });
+            return;
+        }
+        let result = tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+            let conn = open_secondary(&db_path_for(&drive_root)).map_err(|e| e.to_string())?;
+            let threshold = smriti::config::AppConfig::load().face_clustering_threshold;
+            smriti::services::face_processor::FaceProcessor::run_clustering(
+                &FaceRepo::new(&conn),
+                threshold,
+                smriti::ml::ResolverWeights::default(),
+            )
+        })
+        .await;
+        RUNNING.store(false, Ordering::SeqCst);
+        match result {
+            Ok(Ok(_)) => {
+                let _ = app.emit(crate::events::EV_PEOPLE_REGROUPED, ());
+            }
+            Ok(Err(e)) => tracing::warn!("Regrouping after a correction failed: {e}"),
+            Err(e) => tracing::warn!("Regrouping after a correction failed: {e}"),
+        }
+    });
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FaceActionArgs {
     pub face_id: i64,
@@ -337,15 +403,23 @@ pub struct FaceActionArgs {
 
 #[tauri::command]
 pub async fn people_face_confirm(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: FaceActionArgs,
 ) -> CommandResult<String> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    undoable(&lib.drive_root, &db.conn, args.face_id, || {
-        Ok(FaceRepo::new(&db.conn).confirm_face(args.face_id)?)
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        undoable(&lib.drive_root, &db.conn, args.face_id, || {
+            Ok(FaceRepo::new(&db.conn).confirm_face(args.face_id)?)
+        })
     })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 #[derive(Debug, Deserialize)]
@@ -356,23 +430,33 @@ pub struct FaceConfirmToClusterArgs {
 
 #[tauri::command]
 pub async fn people_face_confirm_to_cluster(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: FaceConfirmToClusterArgs,
 ) -> CommandResult<String> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    ensure_face_cluster(&db.conn, args.cluster_id)?;
-    undoable(&lib.drive_root, &db.conn, args.face_id, || {
-        Ok(FaceRepo::new(&db.conn).confirm_face_to_cluster(args.face_id, args.cluster_id)?)
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        ensure_face_cluster(&db.conn, args.cluster_id)?;
+        undoable(&lib.drive_root, &db.conn, args.face_id, || {
+            Ok(FaceRepo::new(&db.conn).confirm_face_to_cluster(args.face_id, args.cluster_id)?)
+        })
     })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 #[tauri::command]
 pub async fn people_face_reject(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: FaceActionArgs,
 ) -> CommandResult<String> {
+    let result = (async move {
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let db = lib.db.lock().await;
@@ -405,6 +489,12 @@ pub async fn people_face_reject(
         }
         Ok(())
     })
+    })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 #[derive(Debug, Deserialize)]
@@ -415,24 +505,32 @@ pub struct FaceReassignArgs {
 
 #[tauri::command]
 pub async fn people_face_reassign(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: FaceReassignArgs,
 ) -> CommandResult<String> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
 
-    ensure_face_cluster(&db.conn, args.target_cluster_id)?;
-    let old_cluster_id = current_face_cluster_id(&db.conn, args.face_id)?;
-    undoable(&lib.drive_root, &db.conn, args.face_id, || {
-        let repo = FaceRepo::new(&db.conn);
-        if old_cluster_id == args.target_cluster_id {
-            repo.confirm_face(args.face_id)?;
-        } else {
-            repo.reassign_face(args.face_id, args.target_cluster_id, old_cluster_id)?;
-        }
-        Ok(())
+        ensure_face_cluster(&db.conn, args.target_cluster_id)?;
+        let old_cluster_id = current_face_cluster_id(&db.conn, args.face_id)?;
+        undoable(&lib.drive_root, &db.conn, args.face_id, || {
+            let repo = FaceRepo::new(&db.conn);
+            if old_cluster_id == args.target_cluster_id {
+                repo.confirm_face(args.face_id)?;
+            } else {
+                repo.reassign_face(args.face_id, args.target_cluster_id, old_cluster_id)?;
+            }
+            Ok(())
+        })
     })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 #[derive(Debug, Deserialize)]
@@ -773,54 +871,74 @@ pub struct PeopleMergeResultDto {
 
 #[tauri::command]
 pub async fn people_merge(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: PeopleMergeArgs,
 ) -> CommandResult<PeopleMergeResultDto> {
-    if args.source_id == args.target_id {
-        return Err(CommandError::Conflict {
-            reason: "source and target are the same cluster".into(),
-        });
-    }
-    let (db, drive_root) = {
-        let lib_guard = state.library.read().await;
-        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        (lib.db.clone(), lib.drive_root.clone())
-    };
-    let receipt = {
-        let db = db.lock().await;
-        ensure_face_cluster(&db.conn, args.source_id)?;
-        ensure_face_cluster(&db.conn, args.target_id)?;
-        if clusters_cannot_merge(&db.conn, args.source_id, args.target_id)? {
+    let result = (async move {
+        if args.source_id == args.target_id {
             return Err(CommandError::Conflict {
-                reason: "these people were previously marked as different".into(),
+                reason: "source and target are the same cluster".into(),
             });
         }
-        FaceRepo::new(&db.conn)
-            .merge_clusters(args.source_id, args.target_id)?
-            .ok_or_else(|| CommandError::Conflict {
-                reason: "these people were previously marked as different".into(),
-            })?
-    };
-    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(args.target_id)).await?;
-    let cluster = clusters
-        .into_iter()
-        .find(|c| c.id == args.target_id)
-        .ok_or_else(|| CommandError::not_found("person", args.target_id))?;
-    Ok(PeopleMergeResultDto {
-        person: cluster.into(),
-        undo: receipt.into(),
+        let (db, drive_root) = {
+            let lib_guard = state.library.read().await;
+            let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+            (lib.db.clone(), lib.drive_root.clone())
+        };
+        let receipt = {
+            let db = db.lock().await;
+            ensure_face_cluster(&db.conn, args.source_id)?;
+            ensure_face_cluster(&db.conn, args.target_id)?;
+            if clusters_cannot_merge(&db.conn, args.source_id, args.target_id)? {
+                return Err(CommandError::Conflict {
+                    reason: "these people were previously marked as different".into(),
+                });
+            }
+            FaceRepo::new(&db.conn)
+                .merge_clusters(args.source_id, args.target_id)?
+                .ok_or_else(|| CommandError::Conflict {
+                    reason: "these people were previously marked as different".into(),
+                })?
+        };
+        let clusters =
+            load_clusters_with_thumbnail_paths(db, drive_root, Some(args.target_id)).await?;
+        let cluster = clusters
+            .into_iter()
+            .find(|c| c.id == args.target_id)
+            .ok_or_else(|| CommandError::not_found("person", args.target_id))?;
+        Ok(PeopleMergeResultDto {
+            person: cluster.into(),
+            undo: receipt.into(),
+        })
     })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 /// Undo [`people_merge`]: the two become separate people again, for good.
 #[tauri::command]
-pub async fn people_unmerge(state: State<'_, AppState>, args: MergeUndoDto) -> CommandResult<()> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    ensure_face_cluster(&db.conn, args.target_id)?;
-    FaceRepo::new(&db.conn).unmerge_clusters(&args.into())?;
-    Ok(())
+pub async fn people_unmerge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    args: MergeUndoDto,
+) -> CommandResult<()> {
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        ensure_face_cluster(&db.conn, args.target_id)?;
+        FaceRepo::new(&db.conn).unmerge_clusters(&args.into())?;
+        Ok(())
+    })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 #[derive(Debug, Deserialize)]
@@ -831,15 +949,23 @@ pub struct FaceIgnoreArgs {
 /// "Not a face": the detection leaves its person and is never grouped again.
 #[tauri::command]
 pub async fn people_face_ignore(
+    app: AppHandle,
     state: State<'_, AppState>,
     args: FaceIgnoreArgs,
 ) -> CommandResult<String> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    undoable(&lib.drive_root, &db.conn, args.face_id, || {
-        Ok(FaceRepo::new(&db.conn).ignore_face(args.face_id)?)
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        undoable(&lib.drive_root, &db.conn, args.face_id, || {
+            Ok(FaceRepo::new(&db.conn).ignore_face(args.face_id)?)
+        })
     })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
 }
 
 /// "Not sure" in face review: the face stops coming up for review.
@@ -910,28 +1036,39 @@ pub struct FaceUndoArgs {
 
 /// Take back a face decision, if nothing has changed the face since.
 #[tauri::command]
-pub async fn people_face_undo(state: State<'_, AppState>, args: FaceUndoArgs) -> CommandResult<()> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    let undo = {
-        let mut kept = FACE_UNDO.lock().unwrap_or_else(|e| e.into_inner());
-        let at = kept
-            .iter()
-            .position(|u| u.token == args.token && u.library == lib.drive_root)
-            .ok_or_else(|| CommandError::Conflict {
-                reason: "that can no longer be undone".into(),
-            })?;
-        kept.remove(at)
-    };
-    let repo = FaceRepo::new(&db.conn);
-    if repo.face_state(undo.before.face_id)? != undo.after {
-        return Err(CommandError::Conflict {
-            reason: "that face has changed since, so nothing was undone".into(),
-        });
+pub async fn people_face_undo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    args: FaceUndoArgs,
+) -> CommandResult<()> {
+    let result = (async move {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        let undo = {
+            let mut kept = FACE_UNDO.lock().unwrap_or_else(|e| e.into_inner());
+            let at = kept
+                .iter()
+                .position(|u| u.token == args.token && u.library == lib.drive_root)
+                .ok_or_else(|| CommandError::Conflict {
+                    reason: "that can no longer be undone".into(),
+                })?;
+            kept.remove(at)
+        };
+        let repo = FaceRepo::new(&db.conn);
+        if repo.face_state(undo.before.face_id)? != undo.after {
+            return Err(CommandError::Conflict {
+                reason: "that face has changed since, so nothing was undone".into(),
+            });
+        }
+        repo.restore_face(&undo.before)?;
+        Ok(())
+    })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
     }
-    repo.restore_face(&undo.before)?;
-    Ok(())
+    result
 }
 
 #[derive(Debug, Deserialize)]

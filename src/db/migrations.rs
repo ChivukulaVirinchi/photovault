@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 35;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 36;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -170,9 +170,33 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
     if current_version < 35 {
         migrate_v34_to_v35(conn)?;
     }
+    if current_version < 36 {
+        migrate_v35_to_v36(conn)?;
+    }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);
     tracing::info!("Database at schema version {}", updated_version);
+    Ok(())
+}
+
+/// v36: remember people the user put together by hand (a merge), so the
+/// automatic regrouping never splits them again.
+fn migrate_v35_to_v36(conn: &Connection) -> SqliteResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    let exists = tx
+        .prepare("SELECT 1 FROM pragma_table_info('face_clusters') WHERE name = 'user_kept'")?
+        .exists([])?;
+    let has_table = tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'face_clusters'")?
+        .exists([])?;
+    if has_table && !exists {
+        tx.execute_batch(
+            "ALTER TABLE face_clusters ADD COLUMN user_kept INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    tx.execute("INSERT INTO schema_version (version) VALUES (36)", [])?;
+    tx.commit()?;
+    tracing::info!("Migrated database to schema version 36 (people kept together)");
     Ok(())
 }
 

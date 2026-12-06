@@ -15,7 +15,7 @@
 //! 3. Blurry and tiny faces then join a group only on a strong, clear match.
 //!    Otherwise they stay on their own, in "seen once".
 //!
-//! People the user named or kept out of memories, and faces they confirmed,
+//! People the user named, merged or kept out of memories, and faces they confirmed,
 //! stay where they are: they
 //! anchor their group, and two of them are never joined. Two faces from the
 //! same photo are never put together, nor groups the user said are different
@@ -118,6 +118,7 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
         "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
                 f.bbox_width * MAX(COALESCE(p.width, 0), COALESCE(p.height, 0)),
                 COALESCE(c.is_user_named, 0) = 1 OR c.name IS NOT NULL
+                  OR COALESCE(c.user_kept, 0) = 1
                   OR EXISTS (SELECT 1 FROM memory_blocks mb
                               WHERE mb.kind = 'person' AND mb.target_key = CAST(c.id AS TEXT))
            FROM faces f
@@ -403,7 +404,9 @@ fn write_groups(
     let tx = conn.unchecked_transaction()?;
     let named: HashSet<i64> = {
         let mut stmt = tx.prepare(
-            "SELECT id FROM face_clusters WHERE COALESCE(is_user_named, 0) = 1 OR name IS NOT NULL",
+            "SELECT id FROM face_clusters
+              WHERE COALESCE(is_user_named, 0) = 1 OR name IS NOT NULL
+                 OR COALESCE(user_kept, 0) = 1",
         )?;
         let ids = stmt
             .query_map([], |r| r.get(0))?
@@ -477,7 +480,8 @@ fn write_groups(
         let mut stmt = tx.prepare(
             "SELECT id FROM face_clusters c
               WHERE NOT EXISTS (SELECT 1 FROM faces f WHERE f.cluster_id = c.id)
-                AND COALESCE(c.is_user_named, 0) = 0 AND c.name IS NULL",
+                AND COALESCE(c.is_user_named, 0) = 0 AND c.name IS NULL
+                AND COALESCE(c.user_kept, 0) = 0",
         )?;
         let ids = stmt
             .query_map([], |r| r.get(0))?
@@ -697,5 +701,24 @@ mod tests {
         assert_eq!(cluster_of(&conn, 10), Some(5));
         assert_eq!(cluster_of(&conn, 13), Some(6));
         assert_eq!(cluster_of(&conn, 15), Some(6));
+    }
+
+    #[test]
+    fn people_merged_by_hand_stay_merged() {
+        let conn = db();
+        two_people(&conn);
+        regroup(&conn, 0.45).unwrap();
+        let a = cluster_of(&conn, 10).unwrap();
+        let b = cluster_of(&conn, 20).unwrap();
+        // The user says these are one person (the model disagrees).
+        crate::db::FaceRepo::new(&conn)
+            .merge_clusters(b, a)
+            .unwrap()
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 10 + k), Some(a));
+            assert_eq!(cluster_of(&conn, 20 + k), Some(a));
+        }
     }
 }

@@ -7,6 +7,7 @@
   import { libraryStore } from "../lib/stores/library.svelte";
   import { library } from "../lib/api/library";
   import { jobs } from "../lib/stores/jobs.svelte";
+  import { events } from "../lib/api/events";
   import { toasts } from "../lib/stores/toast.svelte";
   import { thumbUrl } from "../lib/thumbnail";
   import PageHeader from "../lib/components/PageHeader.svelte";
@@ -283,7 +284,10 @@
     loadLiveFaces();
     loadPending();
     checkModelUpgrade();
+    // A correction elsewhere regrouped people: show the new groups quietly.
+    const regrouped = events.onPeopleRegrouped(() => { if (mounted) void load(true); });
     return () => {
+      void regrouped.then((stop) => stop());
       saveScroll();
       mounted = false;
       loadSeq += 1;

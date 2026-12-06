@@ -11,6 +11,9 @@ export interface ScanReconciled {
 }
 
 export const events = {
+  /// People were regrouped in the background after a correction.
+  onPeopleRegrouped: (cb: () => void) =>
+    listen("people:regrouped", () => cb()) as Promise<UnlistenFn>,
   onScanReconciled: (cb: (p: ScanReconciled) => void) =>
     listen<ScanReconciled>("scan:reconciled", (e) => cb(e.payload)) as Promise<UnlistenFn>,
 };

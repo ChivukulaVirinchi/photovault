@@ -224,6 +224,11 @@ impl<'a> FaceRepo<'a> {
             "UPDATE faces SET cluster_id = ?1 WHERE cluster_id = ?2",
             params![target_id, source_id],
         )?;
+        // Put together by hand: automatic regrouping keeps it as one.
+        tx.execute(
+            "UPDATE face_clusters SET user_kept = 1 WHERE id = ?1",
+            params![target_id],
+        )?;
 
         // Move inferred identities from source to target (dedupe on unique constraint).
         tx.execute(

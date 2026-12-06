@@ -79,11 +79,15 @@ pub struct SettingsUpdateArgs {
 }
 
 #[tauri::command]
-pub async fn settings_update(args: SettingsUpdateArgs) -> CommandResult<SettingsDto> {
+pub async fn settings_update(
+    app: tauri::AppHandle,
+    args: SettingsUpdateArgs,
+) -> CommandResult<SettingsDto> {
     static UPDATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _update = UPDATE_LOCK.lock().await;
     use smriti::config::{AppTheme, DateFormat};
     let mut cfg = smriti::config::AppConfig::load();
+    let grouping_before = cfg.face_clustering_threshold;
     if let Some(t) = args.theme {
         cfg.theme = match t.as_str() {
             "dark" => AppTheme::Dark,
@@ -231,6 +235,10 @@ pub async fn settings_update(args: SettingsUpdateArgs) -> CommandResult<Settings
         message: e.to_string(),
     })?;
     smriti::services::album_suggestions::set_home_override(cfg.home_city_override.clone());
+    if cfg.face_clustering_threshold != grouping_before {
+        // Only the grouping reruns; faces aren't found again.
+        crate::commands::people::regroup_soon(&app);
+    }
     Ok((&cfg).into())
 }
 

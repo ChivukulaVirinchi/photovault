@@ -17,6 +17,8 @@ pub const EV_METADATA_COMPLETE: &str = "metadata:complete";
 pub const EV_THUMBNAIL_READY: &str = "thumbnail:ready";
 pub const EV_FACES_PROGRESS: &str = "faces:progress";
 pub const EV_FACES_COMPLETE: &str = "faces:complete";
+/// People were regrouped in the background after a correction.
+pub const EV_PEOPLE_REGROUPED: &str = "people:regrouped";
 pub const EV_DUPLICATES_PROGRESS: &str = "duplicates:progress";
 pub const EV_DUPLICATES_COMPLETE: &str = "duplicates:complete";
 pub const EV_BURSTS_PROGRESS: &str = "bursts:progress";
