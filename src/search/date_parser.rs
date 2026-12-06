@@ -58,7 +58,24 @@ impl DateParser {
             .or_else(|| Self::parse_year(&s))
             .or_else(|| Self::parse_season(&s, today))
             .or_else(|| Self::parse_month_only(&s, today))
+            .or_else(|| Self::parse_relative_month(&s, today))
             .or_else(|| Self::parse_iso_date(&s))
+    }
+
+    /// "last December": the latest December before this month. "this
+    /// December": this year's.
+    fn parse_relative_month(input: &str, today: NaiveDate) -> Option<DateRange> {
+        if let Some(name) = input.strip_prefix("last ") {
+            let month = month_name_to_number(name.trim())?;
+            let year = if month >= today.month() {
+                today.year() - 1
+            } else {
+                today.year()
+            };
+            return DateRange::month(year, month);
+        }
+        let name = input.strip_prefix("this ")?;
+        DateRange::month(today.year(), month_name_to_number(name.trim())?)
     }
 
     fn parse_relative(input: &str, today: NaiveDate) -> Option<DateRange> {
@@ -169,9 +186,16 @@ impl DateParser {
         })
     }
 
+    /// A month on its own is the latest one: "August" asked in February
+    /// means last August, not one still to come.
     fn parse_month_only(input: &str, today: NaiveDate) -> Option<DateRange> {
         let month = month_name_to_number(input)?;
-        DateRange::month(today.year(), month)
+        let year = if month > today.month() {
+            today.year() - 1
+        } else {
+            today.year()
+        };
+        DateRange::month(year, month)
     }
 
     fn parse_iso_date(input: &str) -> Option<DateRange> {
@@ -219,6 +243,21 @@ mod tests {
         assert_eq!(range.start.year(), 2019);
         assert_eq!(range.start.month(), 3);
         assert_eq!(range.end.month(), 3);
+    }
+
+    #[test]
+    fn months_named_alone_or_as_last_are_the_latest_ones() {
+        let today = NaiveDate::from_ymd_opt(2026, 2, 10).unwrap();
+        let last_dec = DateParser::parse_relative_month("last december", today).unwrap();
+        assert_eq!((last_dec.start.year(), last_dec.start.month()), (2025, 12));
+        let last_feb = DateParser::parse_relative_month("last february", today).unwrap();
+        assert_eq!(last_feb.start.year(), 2025);
+        let this_dec = DateParser::parse_relative_month("this december", today).unwrap();
+        assert_eq!(this_dec.start.year(), 2026);
+        let august = DateParser::parse_month_only("august", today).unwrap();
+        assert_eq!(august.start.year(), 2025);
+        let january = DateParser::parse_month_only("january", today).unwrap();
+        assert_eq!(january.start.year(), 2026);
     }
 
     #[test]

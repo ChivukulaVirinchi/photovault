@@ -49,6 +49,18 @@ class AssistantStore {
         this.run &&
         !["stopped", "failed"].includes(this.run.status)
       ) {
+        // Show the new request while it runs, not the one before it.
+        createdOptimisticRun = true;
+        this.run = {
+          ...this.run,
+          status: "running",
+          message: trimmed,
+          response: null,
+          clarification_options: [],
+          activity: [],
+          preview: null,
+          trashed_photo_ids: [],
+        };
         const nextRun = await assistant.continueRun(this.run.run_id, trimmed);
         if (seq !== this.seq) return;
         this.run = nextRun;

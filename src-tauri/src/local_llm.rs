@@ -83,6 +83,8 @@ pub async fn base_url() -> Result<String, String> {
     let child = command
         .spawn()
         .map_err(|e| format!("couldn't start the on-device Assistant: {e}"))?;
+    #[cfg(windows)]
+    ends_with_app(&child);
     let base_url = format!("http://127.0.0.1:{port}/v1");
     *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Server {
         child,
@@ -127,6 +129,47 @@ async fn wait_until_ready(port: u16) -> Result<(), String> {
     }
     stop();
     Err("the on-device Assistant took too long to start".into())
+}
+
+/// Tie the server's life to the app's. `stop` only runs on a clean exit;
+/// after a crash or a forced close the server stayed behind, holding half a
+/// gigabyte. A job object that ends its processes when closed does it
+/// whichever way the app goes: Windows closes the app's handle to it.
+#[cfg(windows)]
+fn ends_with_app(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // One job for the app's lifetime, never closed by hand. Stored as an
+    // address so it can live in a static.
+    static JOB: OnceLock<Option<usize>> = OnceLock::new();
+    let job = JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .ok()?;
+        Some(job.0 as usize)
+    });
+    let Some(job) = job else {
+        tracing::warn!("Assistant server isn't tied to the app; it may outlive a crash");
+        return;
+    };
+    let process = HANDLE(child.as_raw_handle());
+    if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(*job as *mut _), process) } {
+        tracing::warn!("Assistant server isn't tied to the app: {e}");
+    }
 }
 
 /// Stop the server, if it's running. Called when the app exits.

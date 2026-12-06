@@ -250,13 +250,21 @@ pub fn import_google_takeout(
             }
         };
 
-        let metadata = plan
-            .sidecars
-            .get(&media.sidecar_key)
+        // An edited copy ("IMG_1-edited.jpg") has no sidecar of its own;
+        // it shares the original's date and place.
+        let original_key =
+            original_of_edited(&media.file_name).map(|name| sidecar_key(&media.folder_key, &name));
+        let key = Some(&media.sidecar_key)
+            .filter(|key| plan.sidecars.contains_key(*key))
+            .or(original_key
+                .as_ref()
+                .filter(|key| plan.sidecars.contains_key(*key)));
+        let metadata = key
+            .and_then(|key| plan.sidecars.get(key))
             .cloned()
             .unwrap_or_default();
-        if plan.sidecars.contains_key(&media.sidecar_key) {
-            used_sidecars.insert(media.sidecar_key.clone());
+        if let Some(key) = key {
+            used_sidecars.insert(key.clone());
         }
         let mut albums = BTreeSet::new();
         if let Some(album) = plan.album_dirs.get(&media.folder_key) {
@@ -792,6 +800,35 @@ fn sidecar_key(folder: &str, title: &str) -> String {
     format!("{}\0{}", folder.to_lowercase(), title.to_lowercase())
 }
 
+/// The original's name for an edited copy Google exported beside it:
+/// "IMG_1-edited.jpg" is "IMG_1.jpg". The suffix follows the account's
+/// language.
+fn original_of_edited(name: &str) -> Option<String> {
+    const SUFFIXES: &[&str] = &[
+        "-edited",
+        "-bearbeitet",
+        "-modifié",
+        "-editado",
+        "-modificato",
+        "-bewerkt",
+        "-redigeret",
+        "-redigerad",
+        "-muokattu",
+        "-edytowane",
+        "-編集済み",
+        "-편집됨",
+    ];
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) => (&name[..dot], &name[dot..]),
+        None => (name, ""),
+    };
+    SUFFIXES.iter().find_map(|suffix| {
+        let cut = stem.len().checked_sub(suffix.len())?;
+        (cut > 0 && stem.is_char_boundary(cut) && stem[cut..].to_lowercase() == *suffix)
+            .then(|| format!("{}{ext}", &stem[..cut]))
+    })
+}
+
 fn sidecar_media_name(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".supplemental-metadata.json") {
@@ -1031,6 +1068,23 @@ mod tests {
         assert_eq!(repeated.imported, 0);
         assert_eq!(repeated.reused_existing, 1);
         assert_eq!(repeated.duplicates_collapsed, 1);
+    }
+
+    #[test]
+    fn edited_copies_go_by_their_originals_name() {
+        assert_eq!(
+            original_of_edited("IMG_1-edited.jpg").as_deref(),
+            Some("IMG_1.jpg")
+        );
+        assert_eq!(
+            original_of_edited("IMG_1-EDITED.JPG").as_deref(),
+            Some("IMG_1.JPG")
+        );
+        assert_eq!(
+            original_of_edited("Foto-bearbeitet.heic").as_deref(),
+            Some("Foto.heic")
+        );
+        assert_eq!(original_of_edited("IMG_1.jpg"), None);
     }
 
     #[test]

@@ -630,13 +630,19 @@ async fn run_plan_turn(
         "Understanding the request",
     )
     .await;
-    let (plan, written) = match call_plan(&message, previous.as_ref()).await {
+    let (mut plan, written) = match call_plan(&message, previous.as_ref()).await {
         Ok(plan) => plan,
         Err(err) => {
             mark_failed(state, run_id, err.to_string()).await?;
             return assistant_state_by_id(state, run_id).await;
         }
     };
+    // "Photos of me" alone sometimes comes back as small talk; it's a
+    // search for the person who is "me".
+    if plan.action == "chat" && plan.people.is_empty() && asks_for_me(&message) {
+        plan.action = "search".into();
+        plan.people = vec!["me".into()];
+    }
     let understood = plan_labels(&plan);
     {
         let mut assistant = state.assistant.lock().await;
@@ -708,6 +714,11 @@ async fn carry_out(
             if !plan.people.is_empty() {
                 let people = t("resolve_people", json!({ "queries": plan.people })).await?;
                 if let Some(name) = first_missing(&people) {
+                    let lower = name.to_lowercase();
+                    if matches!(lower.as_str(), "me" | "myself" | "i" | "self") {
+                        return Ok("I don't know which person is you yet. Put your name on                                    your face on the People page, then ask again."
+                            .into());
+                    }
                     return Ok(format!(
                         "I don't know {name} yet. Name them on the People page, then ask again."
                     ));
@@ -717,13 +728,40 @@ async fn carry_out(
                     .map(|m| m.iter().filter_map(|p| p["id"].as_i64()).collect())
                     .unwrap_or_default();
             }
+            if let Some(when) = &plan.when {
+                if AssistantService::resolve_date_phrase(when).is_none() {
+                    return Ok(format!(
+                        "I couldn't tell which dates \"{when}\" means. Try a month or a year, like \"March 2024\"."
+                    ));
+                }
+            }
             let mut places = Vec::new();
             if let Some(place) = &plan.place {
                 let found = t("resolve_places", json!({ "queries": [place] })).await?;
-                if first_missing(&found).is_some() {
-                    return Ok(format!("I couldn't find photos from {place}."));
-                }
                 places = found["matches"].as_array().cloned().unwrap_or_default();
+                // No place by that name: offer near ones, never every photo.
+                if places.is_empty() {
+                    let near: Vec<String> = found["candidates"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|c| c["candidates"].as_array().cloned().unwrap_or_default())
+                        .filter_map(|p| p["label"].as_str().map(str::to_string))
+                        .take(4)
+                        .collect();
+                    if near.is_empty() {
+                        return Ok(format!("I couldn't find photos from {place}."));
+                    }
+                    t(
+                        "ask_user",
+                        json!({
+                            "question": format!("I couldn't find photos from {place}. Did you mean one of these?"),
+                            "options": near,
+                        }),
+                    )
+                    .await?;
+                    return Ok(String::new());
+                }
             }
             let found = t(
                 "search_photos",
@@ -774,6 +812,21 @@ async fn carry_out(
             "I can find photos, make albums, and clear out screenshots and other clutter.".into(),
         ),
     }
+}
+
+fn asks_for_me(message: &str) -> bool {
+    let words: Vec<String> = message
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let photo_word = words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "photo" | "photos" | "pic" | "pics" | "pictures" | "picture" | "selfies" | "selfie"
+        )
+    });
+    photo_word && words.iter().any(|w| w == "me" || w == "myself")
 }
 
 fn first_missing(resolved: &Value) -> Option<String> {
@@ -1806,12 +1859,15 @@ fn semantic_photo_ids(
                 && status.onnx_runtime_installed
                 && status.indexed_photos > 0 =>
         {
-            let mut cache = semantic_index
-                .lock()
-                .map_err(|_| CommandError::internal("semantic index cache poisoned"))?;
+            // Model first, then index: the order the start-up warm-up takes
+            // them in. The other way round, a search made while the warm-up
+            // ran waited on it forever, and so did the warm-up.
             let mut runner_guard = semantic_runner
                 .lock()
                 .map_err(|_| CommandError::internal("semantic model cache poisoned"))?;
+            let mut cache = semantic_index
+                .lock()
+                .map_err(|_| CommandError::internal("semantic index cache poisoned"))?;
             if runner_guard.is_none() {
                 match SemanticSearchService::model_runner() {
                     Ok(runner) => *runner_guard = Some(runner),
@@ -1954,6 +2010,15 @@ fn tool_call_type() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photos_of_me_is_a_request_for_a_person() {
+        assert!(asks_for_me("photos of me"));
+        assert!(asks_for_me("Pics of me with Amma"));
+        assert!(asks_for_me("selfies of myself"));
+        assert!(!asks_for_me("show me sunsets"));
+        assert!(!asks_for_me("tell me a joke"));
+    }
 
     /// The Assistant test set (`eval/assistant`) runs models against the
     /// same tools and instructions the app uses. Regenerate after changing

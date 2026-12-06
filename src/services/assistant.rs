@@ -336,6 +336,7 @@ impl AssistantService {
         let mut seen = HashSet::new();
         for query in queries {
             let normalized = normalize_lookup(query);
+            let normalized = place_alias(&normalized).map_or(normalized, str::to_string);
             if normalized.is_empty() {
                 continue;
             }
@@ -949,6 +950,37 @@ fn normalize_lookup(text: &str) -> String {
         .collect()
 }
 
+/// What people call a place against the name maps give it: "Vizag" is
+/// Visakhapatnam in the library.
+fn place_alias(normalized: &str) -> Option<&'static str> {
+    Some(match normalized {
+        "vizag" | "vishakapatnam" | "vishakhapatnam" | "visakapatnam" => "visakhapatnam",
+        "bangalore" | "blr" => "bengaluru",
+        "bombay" => "mumbai",
+        "madras" => "chennai",
+        "calcutta" => "kolkata",
+        "trivandrum" => "thiruvananthapuram",
+        "cochin" => "kochi",
+        "mysore" => "mysuru",
+        "mangalore" => "mangaluru",
+        "poona" => "pune",
+        "baroda" => "vadodara",
+        "gurgaon" => "gurugram",
+        "allahabad" => "prayagraj",
+        "benares" | "banaras" | "kashi" => "varanasi",
+        "pondy" | "pondicherry" => "puducherry",
+        "hubli" => "hubballi",
+        "belgaum" => "belagavi",
+        "calicut" => "kozhikode",
+        "bezawada" => "vijayawada",
+        "hyd" => "hyderabad",
+        "nyc" => "newyork",
+        "sf" => "sanfrancisco",
+        "la" => "losangeles",
+        _ => return None,
+    })
+}
+
 fn place_candidates(all: &[AssistantPlaceRef], normalized: &str) -> Vec<AssistantPlaceRef> {
     if normalized.len() < 2 {
         return Vec::new();
@@ -969,9 +1001,7 @@ fn place_candidates(all: &[AssistantPlaceRef], normalized: &str) -> Vec<Assistan
             let score = if city.starts_with(normalized) || label.starts_with(normalized) {
                 0
             } else if first.is_some_and(|c| city.starts_with(c) || label.starts_with(c))
-                && (city.contains(normalized)
-                    || label.contains(normalized)
-                    || normalized.len() <= 4)
+                && (city.contains(normalized) || label.contains(normalized))
             {
                 1
             } else {
@@ -1265,6 +1295,24 @@ mod tests {
 
         let resolved = AssistantService::resolve_place_queries(&conn, &["Goa".into()]).unwrap();
         assert!(resolved.matches.is_empty());
+    }
+
+    #[test]
+    fn places_go_by_their_everyday_names_and_unknown_ones_are_missing() {
+        let conn = conn();
+        conn.execute(
+            "INSERT INTO photos (id, file_name, date_taken, location_city, location_country) VALUES
+             (1, 'a.jpg', '2024-05-01T00:00:00Z', 'Visakhapatnam', 'India'),
+             (2, 'b.jpg', '2024-05-02T00:00:00Z', 'Guntur', 'India')",
+            [],
+        )
+        .unwrap();
+        let vizag = AssistantService::resolve_place_queries(&conn, &["Vizag".into()]).unwrap();
+        assert_eq!(vizag.matches[0].city.as_deref(), Some("Visakhapatnam"));
+        // Sharing a first letter doesn't make Guntur a guess for Goa.
+        let goa = AssistantService::resolve_place_queries(&conn, &["Goa".into()]).unwrap();
+        assert!(goa.matches.is_empty() && goa.candidates.is_empty());
+        assert_eq!(goa.missing, vec!["Goa".to_string()]);
     }
 
     #[test]
