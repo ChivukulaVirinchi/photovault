@@ -559,6 +559,109 @@ pub fn backfill_sharpness(
     Ok(done)
 }
 
+/// Below this similarity to the person (their confirmed faces, or the group
+/// as a whole) a face is worth asking about.
+const DOUBT: f32 = 0.55;
+/// A face goes out with a rejected one when it is at least this alike...
+const LOOKALIKE: f32 = 0.70;
+/// ... and this much more like the rejected face than like the person.
+const LOOKALIKE_MARGIN: f32 = 0.10;
+
+/// (id, confirmed, unit embedding) of each face in a person.
+fn person_faces(conn: &Connection, cluster: i64) -> rusqlite::Result<Vec<(i64, bool, Vec<f32>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(user_confirmed, 0), embedding FROM faces
+          WHERE cluster_id = ?1 AND COALESCE(user_confirmed, 0) >= 0",
+    )?;
+    let rows = stmt.query_map([cluster], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)? == 1,
+            r.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, confirmed, bytes) = row?;
+        if let Some(e) = crate::ml::FaceEmbedding::from_bytes(&bytes) {
+            out.push((id, confirmed, unit(e.vector.to_vec())));
+        }
+    }
+    Ok(out)
+}
+
+fn unit(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+fn centre<'a>(faces: impl Iterator<Item = &'a Vec<f32>>) -> Option<Vec<f32>> {
+    let mut sum: Option<Vec<f32>> = None;
+    for v in faces {
+        match &mut sum {
+            Some(s) => s.iter_mut().zip(v).for_each(|(a, b)| *a += b),
+            None => sum = Some(v.clone()),
+        }
+    }
+    sum.map(unit)
+}
+
+/// The faces of a person worth asking about, most doubtful first. A face
+/// close to one the user already confirmed, or to the person as a whole,
+/// isn't asked: confirming one face settles the ones that look like it.
+pub fn doubtful_faces(conn: &Connection, cluster: i64) -> rusqlite::Result<Vec<i64>> {
+    let faces = person_faces(conn, cluster)?;
+    let Some(c) = centre(faces.iter().map(|f| &f.2)) else {
+        return Ok(Vec::new());
+    };
+    let confirmed: Vec<&Vec<f32>> = faces.iter().filter(|f| f.1).map(|f| &f.2).collect();
+    let mut doubtful: Vec<(f32, i64)> = faces
+        .iter()
+        .filter(|f| !f.1)
+        .filter_map(|(id, _, v)| {
+            let to_confirmed = confirmed.iter().map(|k| dot(k, v)).fold(f32::MIN, f32::max);
+            let score = dot(&c, v).max(to_confirmed);
+            (score < DOUBT).then_some((score, *id))
+        })
+        .collect();
+    doubtful.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    Ok(doubtful.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Unconfirmed faces of `cluster` that look much more like `face` than like
+/// the rest of the person: when the user says `face` isn't them, these go too.
+pub fn lookalikes_in(conn: &Connection, face: i64, cluster: i64) -> rusqlite::Result<Vec<i64>> {
+    let faces = person_faces(conn, cluster)?;
+    let Some(x) = faces.iter().find(|f| f.0 == face).map(|f| f.2.clone()) else {
+        return Ok(Vec::new());
+    };
+    let near: Vec<&(i64, bool, Vec<f32>)> = faces
+        .iter()
+        .filter(|f| f.0 != face && !f.1 && dot(&f.2, &x) >= LOOKALIKE)
+        .collect();
+    if near.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The person as a whole, without the rejected face.
+    let Some(person) = centre(faces.iter().filter(|f| f.0 != face).map(|f| &f.2)) else {
+        return Ok(Vec::new());
+    };
+    let going: Vec<i64> = near
+        .into_iter()
+        .filter(|f| dot(&f.2, &x) >= dot(&f.2, &person) + LOOKALIKE_MARGIN)
+        .map(|f| f.0)
+        .collect();
+    // Half the person looking like the rejected face means the "no" is
+    // more likely a slip than a stranger: leave the rest to the user.
+    if going.len() * 2 >= faces.len() {
+        return Ok(Vec::new());
+    }
+    Ok(going)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +823,29 @@ mod tests {
             assert_eq!(cluster_of(&conn, 10 + k), Some(a));
             assert_eq!(cluster_of(&conn, 20 + k), Some(a));
         }
+    }
+
+    #[test]
+    fn only_real_doubts_are_asked_and_a_no_takes_lookalikes_along() {
+        let conn = db();
+        conn.execute("INSERT INTO face_clusters (id) VALUES (9)", [])
+            .unwrap();
+        for k in 0..6 {
+            face(&conn, 10 + k, 1 + k, embedding(0, k as usize, None), 400.0);
+        }
+        // Three faces of someone else got into the person.
+        for k in 0..3 {
+            face(&conn, 30 + k, 20 + k, embedding(5, k as usize, None), 400.0);
+        }
+        conn.execute("UPDATE faces SET cluster_id = 9", []).unwrap();
+        let asked = doubtful_faces(&conn, 9).unwrap();
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|id| (30..33).contains(id)));
+        // Rejecting one of them takes the other two along.
+        let mut along = lookalikes_in(&conn, 30, 9).unwrap();
+        along.sort();
+        assert_eq!(along, vec![31, 32]);
+        // Nobody of the person goes with them.
+        assert!(lookalikes_in(&conn, 10, 9).unwrap().is_empty());
     }
 }

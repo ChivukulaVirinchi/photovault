@@ -142,11 +142,21 @@
         e.stopPropagation();
         close();
         break;
-      case " ":
+      case " ": {
         e.preventDefault();
         e.stopPropagation();
-        slideshow.togglePlaying();
+        // A slideshow of one video has nothing to advance to: Space plays
+        // and pauses the video itself.
+        const lone = slideshow.ids.length <= 1 && !slideshow.hasMore;
+        const video = stageEl?.querySelector<HTMLVideoElement>("video.visible");
+        if (lone && video) {
+          if (video.paused) void video.play().catch(() => {});
+          else video.pause();
+        } else {
+          slideshow.togglePlaying();
+        }
         break;
+      }
       case "ArrowRight":
         e.preventDefault();
         e.stopPropagation();

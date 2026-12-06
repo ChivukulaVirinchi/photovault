@@ -9,6 +9,7 @@
   import { libraryStore } from "../stores/library.svelte";
   import { thumbUrl } from "../thumbnail";
   import type { PersonDto } from "../api/types";
+  import { events } from "../api/events";
 
   interface Props {
     /// People changed (a merge or its undo).
@@ -22,9 +23,11 @@
 
   const pair = $derived(pairs[0] ?? null);
 
+  // Always asked fresh: a merge, an undo or a regroup can retire people in
+  // pairs fetched earlier, and answering one of those would fail.
   async function load() {
     try {
-      const next = await people.samePerson(3);
+      const next = await people.samePerson(1);
       if (mounted) pairs = next;
     } catch {
       // Optional prompt: on failure it simply doesn't appear.
@@ -36,8 +39,15 @@
   }
 
   async function next() {
-    pairs = pairs.slice(1);
-    if (pairs.length === 0) await load();
+    pairs = [];
+    await load();
+  }
+
+  /// A pair that no longer exists is quietly replaced; a real failure is said.
+  async function failed(p: SamePersonDto, e: unknown) {
+    await load();
+    const still = pair && pair.a.id === p.a.id && pair.b.id === p.b.id;
+    if (still) toasts.error(commandErrorMessage(e));
   }
 
   async function same(p: SamePersonDto) {
@@ -51,6 +61,7 @@
         try {
           await people.unmerge(undo);
           onchange();
+          await load();
         } catch (e) {
           toasts.error(commandErrorMessage(e));
         }
@@ -58,7 +69,7 @@
       onchange();
       await next();
     } catch (e) {
-      toasts.error(commandErrorMessage(e));
+      await failed(p, e);
     } finally {
       busy = false;
     }
@@ -71,7 +82,7 @@
       await people.samePersonDecide(p.a.id, p.b.id, decision);
       await next();
     } catch (e) {
-      toasts.error(commandErrorMessage(e));
+      await failed(p, e);
     } finally {
       busy = false;
     }
@@ -83,8 +94,12 @@
 
   onMount(() => {
     void load();
+    const regrouped = events.onPeopleRegrouped(() => {
+      if (mounted && !busy) void load();
+    });
     return () => {
       mounted = false;
+      void regrouped.then((off) => off());
     };
   });
 </script>
@@ -94,8 +109,7 @@
   {#key `${p.a.id}-${p.b.id}`}
     <section class="same" aria-label="Same person?">
       <div class="pair">
-        {#each [{ person: p.a, faces: p.a_faces }, { person: p.b, faces: p.b_faces }] as side, i (side.person.id)}
-          {#if i === 1}<span class="or" aria-hidden="true">?</span>{/if}
+        {#each [{ person: p.a, faces: p.a_faces }, { person: p.b, faces: p.b_faces }] as side (side.person.id)}
           <a class="side" href="#/person?id={side.person.id}" title="Open {nameOf(side.person)}">
             <span class="faces">
               {#each side.faces.slice(0, 4) as f (f)}
@@ -144,11 +158,6 @@
     align-items: center;
     gap: var(--s-3);
     flex-shrink: 0;
-  }
-  .or {
-    font-family: var(--font-display, inherit);
-    font-size: var(--t-lg, 1.25rem);
-    color: var(--ink-faint);
   }
   .side {
     display: flex;

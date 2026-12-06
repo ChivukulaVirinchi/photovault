@@ -405,17 +405,8 @@ kbd {
 }
 .pv-photo-cell.selected {
   box-shadow: inset 0 0 0 3px var(--accent);
-  background: color-mix(in oklab, var(--accent) 16%, var(--bg-card));
 }
-.pv-photo-cell img {
-  transition: transform 180ms var(--ease-out), border-radius 180ms var(--ease-out), filter 180ms var(--ease-out);
-}
-/* Selected photos step back from the frame, so a selection reads at a glance. */
-.pv-photo-cell.selected img {
-  filter: brightness(0.85);
-  transform: scale(0.9);
-  border-radius: var(--r-sm);
-}
+.pv-photo-cell.selected img { filter: brightness(0.85); }
 .pv-photo-cell > img {
   width: 100%;
   height: 100%;

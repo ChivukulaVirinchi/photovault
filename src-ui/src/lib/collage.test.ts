@@ -134,6 +134,22 @@ describe("automatic arrangement", () => {
     expect(order).toHaveLength(3);
   });
 
+  it("gives a group photo one of the larger cells", () => {
+    const face = (x: number) => ({ x, y: 0.4, width: 0.08, height: 0.1 });
+    const group: ArrangePhoto = { aspect: 3 / 2, faces: [face(0.2), face(0.35), face(0.5), face(0.65)] };
+    const solo: ArrangePhoto = { aspect: 3 / 2, faces: [face(0.45)] };
+    const photos = [solo, land, tall, land, land, land, group];
+    const { layoutId, shape, order } = autoArrange(photos);
+    const layout = layoutsFor(photos.length).find((l) => l.id === layoutId)!;
+    const { width, height } = canvasSize(shape, 1000);
+    const rects = layoutRects(layout, width, height, 0, order.map((i) => photos[i].aspect));
+    const area = (r: Rect) => r.w * r.h;
+    const groupArea = area(rects[order.indexOf(photos.indexOf(group))]);
+    // Only the lead's cell may be larger than the group's.
+    const larger = rects.filter((r, slot) => order[slot] !== 0 && area(r) > groupArea + 1e-6);
+    expect(larger).toHaveLength(0);
+  });
+
   it("is stable for the same input", () => {
     const photos = [land, tall, land, land, tall];
     expect(autoArrange(photos)).toEqual(autoArrange(photos));

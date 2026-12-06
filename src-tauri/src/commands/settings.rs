@@ -237,7 +237,7 @@ pub async fn settings_update(
     smriti::services::album_suggestions::set_home_override(cfg.home_city_override.clone());
     if cfg.face_clustering_threshold != grouping_before {
         // Only the grouping reruns; faces aren't found again.
-        crate::commands::people::regroup_soon(&app);
+        crate::commands::people::regroup_after(&app, 1_500);
     }
     Ok((&cfg).into())
 }

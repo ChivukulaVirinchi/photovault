@@ -1878,16 +1878,8 @@
   }
   .cell.selected {
     box-shadow: inset 0 0 0 3px var(--accent);
-    background: color-mix(in oklab, var(--accent) 16%, var(--bg-card));
   }
-  .cell img {
-    transition: transform 180ms var(--ease-out), border-radius 180ms var(--ease-out), filter 180ms var(--ease-out);
-  }
-  .cell.selected img {
-    filter: brightness(0.85);
-    transform: scale(0.9);
-    border-radius: var(--r-sm);
-  }
+  .cell.selected img { filter: brightness(0.85); }
   .cell.focused {
     box-shadow: 0 0 0 2px var(--accent);
     z-index: 1;

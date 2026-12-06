@@ -962,6 +962,23 @@ pub async fn photos_exif_extras(
     Ok(result)
 }
 
+/// The Software tag as people would write it. Phones often store several
+/// text values, most of them empty (`"mediatek", "", ""`): keep the real ones.
+fn software_name(value: &exif::Value) -> Option<String> {
+    let exif::Value::Ascii(parts) = value else {
+        return None;
+    };
+    let mut names: Vec<String> = Vec::new();
+    for part in parts {
+        let text = String::from_utf8_lossy(part);
+        let text = text.trim_matches(|c: char| c == ' ' || c.is_whitespace());
+        if !text.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(text)) {
+            names.push(text.to_string());
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 fn read_extras(path: &std::path::Path) -> ExifExtrasDto {
     let mut software: Option<String> = None;
     let mut exposure_bias: Option<String> = None;
@@ -969,14 +986,8 @@ fn read_extras(path: &std::path::Path) -> ExifExtrasDto {
     if let Ok(file) = std::fs::File::open(path) {
         let mut reader = std::io::BufReader::new(&file);
         if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) {
-            // Software tag — text. Strip surrounding quotes that the
-            // display_value form puts on ASCII tags.
             if let Some(field) = exif.get_field(exif::Tag::Software, exif::In::PRIMARY) {
-                let s = field.display_value().to_string();
-                let clean = s.trim_matches('"').trim().to_string();
-                if !clean.is_empty() {
-                    software = Some(clean);
-                }
+                software = software_name(&field.value);
             }
             // ExposureBiasValue — signed rational, format "+0.3 EV" / "-1.0 EV".
             if let Some(field) = exif.get_field(exif::Tag::ExposureBiasValue, exif::In::PRIMARY) {
@@ -1059,4 +1070,19 @@ pub async fn photos_viewed(state: State<'_, AppState>, args: PhotoViewedArgs) ->
     let db = lib.db.lock().await;
     smriti::services::taste::record_view(&db.conn, args.photo_id, chrono::Utc::now().timestamp())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod software_tests {
+    use super::software_name;
+
+    #[test]
+    fn empty_software_values_are_dropped() {
+        let v = exif::Value::Ascii(vec![b"mediatek".to_vec(), Vec::new(), b" ".to_vec()]);
+        assert_eq!(software_name(&v).as_deref(), Some("mediatek"));
+        let v = exif::Value::Ascii(vec![b"".to_vec()]);
+        assert_eq!(software_name(&v), None);
+        let v = exif::Value::Ascii(vec![b"Adobe Lightroom 13.1 ".to_vec()]);
+        assert_eq!(software_name(&v).as_deref(), Some("Adobe Lightroom 13.1"));
+    }
 }

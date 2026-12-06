@@ -50,6 +50,8 @@ struct Candidate {
     /// Burst and duplicate groups: one photo per group at most.
     groups: Vec<(u8, i64)>,
     video: bool,
+    /// Faces in the photo.
+    faces: i64,
 }
 
 /// Options for [`pick_best`].
@@ -228,6 +230,7 @@ fn load_candidates(
         let Some(score) = signals.score() else {
             return Ok(None);
         };
+        let faces = signals.faces;
         Ok(Some(Candidate {
             id: row.get(0)?,
             taken: row.get(1)?,
@@ -236,6 +239,7 @@ fn load_candidates(
             phash: row.get::<_, Option<i64>>(6)?.map(|h| h as u64),
             groups,
             video: row.get(14)?,
+            faces,
         }))
     })?;
     let mut out = Vec::new();
@@ -354,9 +358,13 @@ fn choose(mut candidates: Vec<Candidate>, max: usize) -> Vec<i64> {
     }
 
     // Strongest first (it takes the feature cell), the rest in time order.
+    // The biggest cell is where a group reads best, so people together lead
+    // unless a clearly better photo (a favourite) is there.
     picks.sort_unstable();
+    let lead_score = |c: &Candidate| c.score + group_pull(c.faces);
     if let Some(lead) = (0..picks.len()).max_by(|&a, &b| {
-        by_score(&candidates[picks[a]], &candidates[picks[b]])
+        lead_score(&candidates[picks[a]])
+            .total_cmp(&lead_score(&candidates[picks[b]]))
             // Ties go to the earlier photo.
             .then(picks[b].cmp(&picks[a]))
     }) {
@@ -364,6 +372,16 @@ fn choose(mut candidates: Vec<Candidate>, max: usize) -> Vec<i64> {
         picks.insert(0, first);
     }
     picks.into_iter().map(|i| candidates[i].id).collect()
+}
+
+/// How much a photo of `faces` people wants the feature cell: a group most,
+/// a pair a little.
+fn group_pull(faces: i64) -> f32 {
+    match faces {
+        f if f >= 3 => 1.0,
+        2 => 0.5,
+        _ => 0.0,
+    }
 }
 
 fn by_score(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
@@ -696,6 +714,29 @@ mod tests {
         assert_eq!(picked.len(), 5);
         assert_eq!(picked[0], 9);
         assert!(picked[1..].windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_group_photo_takes_the_feature_cell_over_a_portrait() {
+        let conn = fresh_db();
+        for id in 1..=12 {
+            insert(&conn, id);
+        }
+        // Photo 4: one person, close up. Photo 10: four people.
+        let mut sql = String::from(
+            "INSERT INTO faces (photo_id, bbox_x, bbox_y, bbox_width, bbox_height, confidence, embedding)
+               VALUES (4, 0.3, 0.2, 0.3, 0.4, 0.9, zeroblob(16));",
+        );
+        for x in [0.1, 0.3, 0.5, 0.7] {
+            sql.push_str(&format!(
+                "INSERT INTO faces (photo_id, bbox_x, bbox_y, bbox_width, bbox_height, confidence, embedding)
+                   VALUES (10, {x}, 0.3, 0.05, 0.05, 0.9, zeroblob(16));"
+            ));
+        }
+        conn.execute_batch(&sql).unwrap();
+        let picked = pick(&conn, &(1..=12).collect::<Vec<_>>());
+        assert!(picked.contains(&4));
+        assert_eq!(picked[0], 10);
     }
 
     #[test]

@@ -5,10 +5,12 @@
 //! just below that bar and asks, rather than guessing: a wrong automatic
 //! merge is far more costly than a question. Nothing here merges anything.
 //!
-//! Pairs are scored the way the clustering merge pass scores them: the mean
-//! of the three closest face pairs across the two people's galleries. A pair
+//! Pairs are scored the way grouping joins people: the average similarity
+//! of every face pair across the two people's galleries. (The closest few
+//! pairs alone ranked mixed-up groups and look-alikes first.) A pair
 //! is never suggested when the people appear together in a photo, when they
-//! were marked as different ("Never"), or while snoozed ("Not now").
+//! were marked as different ("Never"), while snoozed ("Not now"), or when
+//! both are a single face.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,15 +18,13 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 use crate::db::face_repo::FaceRepo;
 
-/// Lowest score worth asking about. The merge pass merges on its own from
-/// 0.55, so asking starts a little below where it stops being sure.
-pub const ASK_FROM: f32 = 0.40;
+/// Lowest score worth asking about. Grouping joins on its own from 0.50 (the
+/// default); on a real library, pieces of one person sat at 0.43-0.50 and
+/// different people at 0.40 and below.
+pub const ASK_FROM: f32 = 0.42;
 
 /// Cheap first cut on the average faces, before scoring a pair properly.
 const CENTROID_FLOOR: f32 = 0.25;
-
-/// Same top-k as the clustering merge pass.
-const TOP_K: usize = 3;
 
 /// Unnamed people considered, largest first. Named people always are.
 const MAX_UNNAMED: usize = 500;
@@ -85,7 +85,9 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
     for (i, &a) in ids.iter().enumerate() {
         for &b in &ids[i + 1..] {
             let (pa, pb) = (&people[&a], &people[&b]);
-            if dot(&pa.centroid, &pb.centroid) < CENTROID_FLOOR
+            // Two lone faces are a coin toss to show and settle little.
+            if pa.faces.max(pb.faces) < 2
+                || dot(&pa.centroid, &pb.centroid) < CENTROID_FLOOR
                 || cannot.get(&a).is_some_and(|s| s.contains(&b))
                 || snoozed.contains(&(a, b))
                 || photos
@@ -95,14 +97,18 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
             {
                 continue;
             }
-            let score = top_k_mean(&pa.gallery, &pb.gallery);
+            let score = mean_similarity(&pa.gallery, &pb.gallery);
             if score >= ASK_FROM {
-                found.push((pa.named || pb.named, SamePersonPair { a, b, score }));
+                // Ask first where one answer settles the most: two sizeable
+                // pieces of a person before a lone face, closer pairs first
+                // among similar sizes.
+                let worth = score + 0.05 * (pa.faces.min(pb.faces).max(1) as f32).ln();
+                found.push((pa.named || pb.named, worth, SamePersonPair { a, b, score }));
             }
         }
     }
-    found.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.score.total_cmp(&x.1.score)));
-    Ok(found.into_iter().take(limit).map(|(_, p)| p).collect())
+    found.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.total_cmp(&x.1)));
+    Ok(found.into_iter().take(limit).map(|(_, _, p)| p).collect())
 }
 
 /// "Not now": don't ask about this pair for [`SNOOZE_DAYS`].
@@ -226,22 +232,19 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-fn top_k_mean(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
-    let mut best = [f32::NEG_INFINITY; TOP_K];
+fn mean_similarity(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+    let mut sum = 0.0f32;
+    let mut n = 0usize;
     for x in a {
         for y in b {
-            let s = dot(x, y);
-            if s > best[TOP_K - 1] {
-                best[TOP_K - 1] = s;
-                best.sort_by(|p, q| q.total_cmp(p));
-            }
+            sum += dot(x, y);
+            n += 1;
         }
     }
-    let kept: Vec<f32> = best.into_iter().filter(|s| s.is_finite()).collect();
-    if kept.is_empty() {
+    if n == 0 {
         0.0
     } else {
-        kept.iter().sum::<f32>() / kept.len() as f32
+        sum / n as f32
     }
 }
 
@@ -250,13 +253,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn top_k_mean_averages_the_three_closest_pairs() {
+    fn pairs_score_by_their_average_similarity() {
         let a = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
         let b = vec![vec![1.0, 0.0], vec![0.6, 0.8]];
-        // Pair scores: 1.0, 0.6, 0.0, 0.8 -> best three 1.0, 0.8, 0.6.
-        assert!((top_k_mean(&a, &b) - 0.8).abs() < 1e-6);
-        // Fewer than three pairs: the mean of what there is.
-        assert!((top_k_mean(&[vec![1.0, 0.0]], &[vec![0.6, 0.8]]) - 0.6).abs() < 1e-6);
+        // Pair scores: 1.0, 0.6, 0.0, 0.8 -> 0.6 on average.
+        assert!((mean_similarity(&a, &b) - 0.6).abs() < 1e-6);
+        assert_eq!(mean_similarity(&[], &b), 0.0);
     }
 
     #[test]

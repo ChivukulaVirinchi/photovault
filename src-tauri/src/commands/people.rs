@@ -260,7 +260,29 @@ pub async fn people_face_list(
     };
 
     let limit = args.limit.unwrap_or(50).clamp(1, 200) as usize;
-    let faces = repo.get_faces_by_cluster(args.person_id, status, args.cursor, limit + 1)?;
+    let faces = if args.status == "doubtful" {
+        // Only the faces worth asking about, most doubtful first: a face
+        // that looks like the ones already confirmed isn't a question.
+        let order =
+            smriti::services::face_processor::regroup::doubtful_faces(&db.conn, args.person_id)?;
+        let mut by_id: std::collections::HashMap<i64, _> = repo
+            .get_faces_by_cluster(
+                args.person_id,
+                FaceStatus::Unconfirmed,
+                None,
+                usize::MAX >> 1,
+            )?
+            .into_iter()
+            .map(|f| (f.face_id, f))
+            .collect();
+        order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .take(limit + 1)
+            .collect()
+    } else {
+        repo.get_faces_by_cluster(args.person_id, status, args.cursor, limit + 1)?
+    };
 
     // Populate cluster names.
     let mut cluster_name: Option<String> = None;
@@ -334,13 +356,21 @@ pub async fn people_unclustered_faces(
 /// the rest. Several quick corrections share one run; a face scan in progress
 /// regroups by itself.
 pub(crate) fn regroup_soon(app: &AppHandle) {
+    regroup_after(app, REGROUP_AFTER_DECISION_MS);
+}
+
+/// Long enough that an Undo offered for a decision (10 s) still finds the
+/// face where the decision left it.
+const REGROUP_AFTER_DECISION_MS: u64 = 11_000;
+
+pub(crate) fn regroup_after(app: &AppHandle, delay_ms: u64) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static ASKED: AtomicU64 = AtomicU64::new(0);
     static RUNNING: AtomicBool = AtomicBool::new(false);
     let ticket = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         if ASKED.load(Ordering::SeqCst) != ticket {
             return; // a later correction will run it
         }
@@ -369,7 +399,7 @@ pub(crate) fn regroup_soon(app: &AppHandle) {
                 while RUNNING.load(Ordering::SeqCst) {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
-                regroup_soon(&again);
+                regroup_after(&again, 0);
             });
             return;
         }
@@ -460,7 +490,36 @@ pub async fn people_face_reject(
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let db = lib.db.lock().await;
-    undoable(&lib.drive_root, &db.conn, args.face_id, || {
+    // Faces of this person that look much more like the rejected face than
+    // like the person go with it: one "no" settles them all.
+    let from = match args.not_cluster_id {
+        Some(c) => Some(c),
+        None => current_face_cluster_id(&db.conn, args.face_id).ok(),
+    };
+    let currently_in = db
+        .conn
+        .query_row(
+            "SELECT cluster_id FROM faces WHERE id = ?1",
+            rusqlite::params![args.face_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten();
+    let lookalikes = match from {
+        Some(c) if currently_in == Some(c) => {
+            smriti::services::face_processor::regroup::lookalikes_in(&db.conn, args.face_id, c)?
+        }
+        _ => Vec::new(),
+    };
+    let mut ids = vec![args.face_id];
+    ids.extend(&lookalikes);
+    undoable_many(&lib.drive_root, &db.conn, &ids, || {
+        if let (Some(c), false) = (from, lookalikes.is_empty()) {
+            let repo = FaceRepo::new(&db.conn);
+            for &f in &lookalikes {
+                repo.reject_face_to_unknown(f, c)?;
+            }
+        }
         if let Some(cluster_id) = args.not_cluster_id {
             ensure_face_cluster(&db.conn, cluster_id)?;
             let current_cluster_id: Option<Option<i64>> = db
@@ -988,8 +1047,8 @@ pub async fn people_face_skip(
 struct FaceUndo {
     token: String,
     library: std::path::PathBuf,
-    before: FaceSnapshot,
-    after: Option<FaceState>,
+    /// Every face the decision changed, as it was and as it was left.
+    faces: Vec<(FaceSnapshot, Option<FaceState>)>,
 }
 
 /// Recent decisions, newest last. Undo is offered for seconds, so a short
@@ -1005,13 +1064,32 @@ fn undoable(
     face_id: i64,
     decide: impl FnOnce() -> CommandResult<()>,
 ) -> CommandResult<String> {
+    undoable_many(library, conn, &[face_id], decide)
+}
+
+/// [`undoable`] for a decision that changes several faces at once; the first
+/// id must exist, the rest are taken as they are.
+fn undoable_many(
+    library: &std::path::Path,
+    conn: &rusqlite::Connection,
+    face_ids: &[i64],
+    decide: impl FnOnce() -> CommandResult<()>,
+) -> CommandResult<String> {
     let repo = FaceRepo::new(conn);
-    let before = repo
-        .snapshot_face(face_id)
-        .optional()?
-        .ok_or_else(|| CommandError::not_found("face", face_id))?;
+    let mut before = Vec::new();
+    for (i, &id) in face_ids.iter().enumerate() {
+        match repo.snapshot_face(id).optional()? {
+            Some(snap) => before.push(snap),
+            None if i == 0 => return Err(CommandError::not_found("face", id)),
+            None => {}
+        }
+    }
     decide()?;
-    let after = repo.face_state(face_id)?;
+    let mut faces = Vec::new();
+    for snap in before {
+        let after = repo.face_state(snap.face_id)?;
+        faces.push((snap, after));
+    }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let token = format!(
         "face-{}",
@@ -1021,8 +1099,7 @@ fn undoable(
     kept.push(FaceUndo {
         token: token.clone(),
         library: library.to_path_buf(),
-        before,
-        after,
+        faces,
     });
     let excess = kept.len().saturating_sub(FACE_UNDO_KEPT);
     kept.drain(..excess);
@@ -1056,12 +1133,16 @@ pub async fn people_face_undo(
             kept.remove(at)
         };
         let repo = FaceRepo::new(&db.conn);
-        if repo.face_state(undo.before.face_id)? != undo.after {
-            return Err(CommandError::Conflict {
-                reason: "that face has changed since, so nothing was undone".into(),
-            });
+        for (before, after) in &undo.faces {
+            if repo.face_state(before.face_id)? != *after {
+                return Err(CommandError::Conflict {
+                    reason: "that face has changed since, so nothing was undone".into(),
+                });
+            }
         }
-        repo.restore_face(&undo.before)?;
+        for (before, _) in &undo.faces {
+            repo.restore_face(before)?;
+        }
         Ok(())
     })
     .await;
@@ -1489,10 +1570,16 @@ pub async fn people_same_person_suggestions(
                 .map(|f| format!(".photovault/faces/{f}.jpg"))
                 .collect())
         };
+        // A side with no face left to show can't be asked about.
         let mut out = Vec::new();
-        for p in same_person::suggestions(&conn, limit, now)? {
+        for p in same_person::suggestions(&conn, limit * 2, now)? {
             let (a, b) = (crops(p.a)?, crops(p.b)?);
-            out.push((p, a, b));
+            if !a.is_empty() && !b.is_empty() {
+                out.push((p, a, b));
+            }
+            if out.len() == limit {
+                break;
+            }
         }
         Ok(out)
     })

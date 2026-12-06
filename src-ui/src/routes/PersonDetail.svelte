@@ -274,7 +274,7 @@
       const [nextPerson, photoPage, facePage] = await Promise.all([
         people.get(personId),
         people.photosByPerson(personId, null, 500),
-        people.faceList(personId, "unconfirmed", null, 12),
+        people.faceList(personId, "doubtful", null, 12),
       ]);
       if (!mounted || seq !== loadSeq) return;
       const firstIds = photoPage.items.map((p) => p.id);
@@ -346,12 +346,20 @@
       unconfirmedFaces = unconfirmedFaces.filter((f) => f.face_id !== faceId);
       offerFaceUndo(token, message, () => {
         if (!mounted || seq !== loadSeq || personId !== id || !face) return;
-        const next = [...unconfirmedFaces];
-        next.splice(Math.min(index, next.length), 0, face);
-        unconfirmedFaces = next;
+        void refreshDoubts(seq, personId);
       });
+      // One answer can settle others: a confirmed face vouches for the ones
+      // like it, and a "no" takes its lookalikes along.
+      void refreshDoubts(seq, personId);
     } catch (e) { if (mounted && seq === loadSeq && personId === id) error = commandErrorMessage(e); }
     finally { if (mounted && seq === loadSeq && personId === id) verifyBusy = false; }
+  }
+
+  async function refreshDoubts(seq: number, personId: number) {
+    try {
+      const page = await people.faceList(personId, "doubtful", null, 12);
+      if (mounted && seq === loadSeq && personId === id) unconfirmedFaces = page.items;
+    } catch { /* the strip keeps what it shows */ }
   }
 
   const personName = $derived(person?.name ?? "this person");

@@ -320,6 +320,15 @@ const AUTO_SHAPES: { id: ShapeId; penalty: number }[] = [
 const MOSAIC_PENALTY = 0.12;
 /** A large feature photo reads as a deliberate design. */
 const FEATURE_BONUS = 0.03;
+/** Faces need room: a group photo in a small cell is a row of dots. How
+ *  strongly the photos with more people are steered to the larger cells. */
+const GROUP_ROOM = 0.12;
+
+/** 0 for a photo of one person or none, rising to 1 for six or more. */
+function crowd(photo: ArrangePhoto): number {
+  const people = subjectFaces(photo.faces).length;
+  return people < 2 ? 0 : Math.min(people - 1, 5) / 5;
+}
 
 export interface ArrangePhoto {
   /** Width / height as displayed. */
@@ -436,21 +445,35 @@ export function autoArrange(photos: ArrangePhoto[]): Arrangement {
     const gap = AUTO_GAP * Math.min(width, height);
     for (const layout of layoutsFor(n)) {
       if (!layout.tree) {
-        const rects = layoutRects(layout, width, height, gap, photos.map((p) => p.aspect));
-        const cost = weightedCost(rects, (slot, r) => placementCost(photos[slot], r.w / r.h));
-        consider(cost + MOSAIC_PENALTY + shape.penalty, { layoutId: layout.id, shape: shape.id, order: identity });
+        // Cell sizes follow the order here, so try the given order and one
+        // with the groups first, and keep whichever gives people more room.
+        const groupsFirst = [...identity].sort((a, b) => crowd(photos[b]) - crowd(photos[a]));
+        let pick = { cost: Infinity, steer: Infinity, order: identity };
+        for (const order of [identity, groupsFirst]) {
+          const rects = layoutRects(layout, width, height, gap, order.map((i) => photos[i].aspect));
+          const biggest = Math.max(...rects.map((r) => r.w * r.h));
+          const cost = weightedCost(rects, (slot, r) => placementCost(photos[order[slot]], r.w / r.h));
+          const steer = rects.reduce((sum, r, slot) => sum + GROUP_ROOM * crowd(photos[order[slot]]) * (1 - (r.w * r.h) / biggest), 0);
+          if (cost + steer < pick.cost + pick.steer - 1e-9) pick = { cost, steer, order };
+        }
+        consider(pick.cost + MOSAIC_PENALTY + shape.penalty, { layoutId: layout.id, shape: shape.id, order: pick.order });
         continue;
       }
       const rects = layoutRects(layout, width, height, gap, []);
       if (rects.length !== n) continue;
-      const total = rects.reduce((sum, r) => sum + r.w * r.h, 0);
-      // cost[photo][slot], weighted by how much of the collage the cell is.
-      const costs = photos.map((p) => rects.map((r) => (placementCost(p, r.w / r.h) * r.w * r.h) / total));
-      const feature = hasFeature(layout);
-      const { cost, order } = assign(costs, feature ? 0 : -1);
-      // Without a feature cell, the best photo should still get the biggest one.
       const area = (r: Rect) => r.w * r.h;
+      const total = rects.reduce((sum, r) => sum + area(r), 0);
       const biggest = Math.max(...rects.map(area));
+      // cost[photo][slot], weighted by how much of the collage the cell is.
+      const costs = photos.map((p) => rects.map((r) => (placementCost(p, r.w / r.h) * area(r)) / total));
+      // Who sits where also gives the larger cells to the photos with more
+      // people. That only orders the photos: layouts still compete on
+      // cropping, so a big-and-small design isn't traded for a flat grid.
+      const steered = costs.map((row, p) => row.map((c, slot) => c + GROUP_ROOM * crowd(photos[p]) * (1 - area(rects[slot]) / biggest)));
+      const feature = hasFeature(layout);
+      const { order } = assign(steered, feature ? 0 : -1);
+      const cost = order.reduce((sum, p, slot) => sum + costs[p][slot], 0);
+      // Without a feature cell, the best photo should still get the biggest one.
       const leadPenalty = !feature && area(rects[order.indexOf(0)]) < biggest - 1e-6 ? 0.05 : 0;
       const bonus = feature ? FEATURE_BONUS : 0;
       consider(cost + leadPenalty + shape.penalty - bonus, { layoutId: layout.id, shape: shape.id, order });
