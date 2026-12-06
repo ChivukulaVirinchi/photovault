@@ -59,6 +59,15 @@ fn face_cluster_exists(conn: &rusqlite::Connection, cluster_id: i64) -> CommandR
         .is_some())
 }
 
+/// The person `id` refers to now. A page or list opened before a merge or
+/// a regroup still holds the old id; it follows the person to where they
+/// went instead of failing with "no longer here".
+fn resolve_person(conn: &rusqlite::Connection, id: i64) -> CommandResult<i64> {
+    FaceRepo::new(conn)
+        .resolve_cluster(id)?
+        .ok_or_else(|| CommandError::not_found("person", id))
+}
+
 fn ensure_face_cluster(conn: &rusqlite::Connection, cluster_id: i64) -> CommandResult<()> {
     if face_cluster_exists(conn, cluster_id)? {
         Ok(())
@@ -741,15 +750,24 @@ pub async fn people_k_similar_to_cluster(
 pub async fn people_review_face_count(
     state: State<'_, AppState>,
 ) -> CommandResult<ReviewFaceCountDto> {
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    let (unconfirmed_total, clusters_with_unconfirmed) =
-        FaceRepo::new(&db.conn).count_unconfirmed_global()?;
-    Ok(ReviewFaceCountDto {
-        unconfirmed_total,
-        clusters_with_unconfirmed,
+    // Only the faces worth a question (see `regroup::all_doubts`): counting
+    // every unconfirmed face asked people to check thousands of faces that
+    // plainly belong where they are.
+    let db_path = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        db_path_for(&lib.drive_root)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_secondary(&db_path)?;
+        let doubts = smriti::services::face_processor::regroup::all_doubts(&conn)?;
+        Ok(ReviewFaceCountDto {
+            unconfirmed_total: doubts.iter().map(|(_, f)| f.len() as i64).sum(),
+            clusters_with_unconfirmed: doubts.len() as i64,
+        })
     })
+    .await
+    .map_err(|e| CommandError::internal(format!("face doubts worker failed: {e}")))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -775,7 +793,43 @@ pub async fn people_next_unconfirmed_faces(
         .filter(|id| *id > 0)
         .take(5_000)
         .collect();
-    let faces = repo.next_unconfirmed_face_batch_excluding(limit + 1, &excluded_face_ids)?;
+    // The next person with doubts left (skipped faces aside), their most
+    // doubtful faces first.
+    let excluded: std::collections::HashSet<i64> = excluded_face_ids.iter().copied().collect();
+    let next = smriti::services::face_processor::regroup::all_doubts(&db.conn)?
+        .into_iter()
+        .map(|(cluster, faces)| {
+            let left: Vec<i64> = faces
+                .into_iter()
+                .filter(|f| !excluded.contains(f))
+                .collect();
+            (cluster, left)
+        })
+        .find(|(_, left)| !left.is_empty());
+    let faces = match next {
+        Some((cluster, order)) => {
+            let mut by_id: std::collections::HashMap<i64, _> = repo
+                .get_faces_by_cluster(
+                    cluster,
+                    smriti::db::face_repo::FaceStatus::Unconfirmed,
+                    None,
+                    usize::MAX >> 1,
+                )?
+                .into_iter()
+                .map(|f| (f.face_id, f))
+                .collect();
+            order
+                .into_iter()
+                .filter_map(|id| by_id.remove(&id))
+                .map(|mut f| {
+                    f.cluster_id = Some(cluster);
+                    f
+                })
+                .take(limit + 1)
+                .collect()
+        }
+        None => Vec::new(),
+    };
     let (faces, has_more) = take_page_probe(faces, limit);
     let cluster_id = faces.first().and_then(|f| f.cluster_id);
     // Unnamed clusters have a NULL name, so read it as optional.
@@ -824,10 +878,14 @@ pub async fn people_get(
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         (lib.db.clone(), lib.drive_root.clone())
     };
-    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(args.id)).await?;
+    let id = {
+        let db = db.lock().await;
+        resolve_person(&db.conn, args.id)?
+    };
+    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(id)).await?;
     let c = clusters
         .into_iter()
-        .find(|c| c.id == args.id)
+        .find(|c| c.id == id)
         .ok_or_else(|| CommandError::not_found("person", args.id))?;
     Ok(c.into())
 }
@@ -840,11 +898,8 @@ pub async fn people_photo_ids(
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let db = lib.db.lock().await;
-    let repo = FaceRepo::new(&db.conn);
-    if !repo.get_all_clusters()?.iter().any(|c| c.id == args.id) {
-        return Err(CommandError::not_found("person", args.id));
-    }
-    Ok(repo.get_photos_for_cluster(args.id)?)
+    let id = resolve_person(&db.conn, args.id)?;
+    Ok(FaceRepo::new(&db.conn).get_photos_for_cluster(id)?)
 }
 
 // ---------- mutations ----------
@@ -866,15 +921,16 @@ pub async fn people_rename(
         (lib.db.clone(), lib.drive_root.clone())
     };
     let name = args.name.unwrap_or_default();
-    {
+    let id = {
         let db = db.lock().await;
-        ensure_face_cluster(&db.conn, args.id)?;
-        FaceRepo::new(&db.conn).name_cluster(args.id, &name)?;
-    }
-    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(args.id)).await?;
+        let id = resolve_person(&db.conn, args.id)?;
+        FaceRepo::new(&db.conn).name_cluster(id, &name)?;
+        id
+    };
+    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(id)).await?;
     let cluster = clusters
         .into_iter()
-        .find(|c| c.id == args.id)
+        .find(|c| c.id == id)
         .ok_or_else(|| CommandError::not_found("person", args.id))?;
     Ok(cluster.into())
 }
@@ -935,36 +991,37 @@ pub async fn people_merge(
     args: PeopleMergeArgs,
 ) -> CommandResult<PeopleMergeResultDto> {
     let result = (async move {
-        if args.source_id == args.target_id {
-            return Err(CommandError::Conflict {
-                reason: "source and target are the same cluster".into(),
-            });
-        }
         let (db, drive_root) = {
             let lib_guard = state.library.read().await;
             let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
             (lib.db.clone(), lib.drive_root.clone())
         };
-        let receipt = {
+        let (receipt, target_id) = {
             let db = db.lock().await;
-            ensure_face_cluster(&db.conn, args.source_id)?;
-            ensure_face_cluster(&db.conn, args.target_id)?;
-            if clusters_cannot_merge(&db.conn, args.source_id, args.target_id)? {
+            // Ids from a page opened before a regroup follow their people.
+            let source_id = resolve_person(&db.conn, args.source_id)?;
+            let target_id = resolve_person(&db.conn, args.target_id)?;
+            if source_id == target_id {
+                return Err(CommandError::Conflict {
+                    reason: "source and target are the same cluster".into(),
+                });
+            }
+            if clusters_cannot_merge(&db.conn, source_id, target_id)? {
                 return Err(CommandError::Conflict {
                     reason: "these people were previously marked as different".into(),
                 });
             }
-            FaceRepo::new(&db.conn)
-                .merge_clusters(args.source_id, args.target_id)?
+            let receipt = FaceRepo::new(&db.conn)
+                .merge_clusters(source_id, target_id)?
                 .ok_or_else(|| CommandError::Conflict {
                     reason: "these people were previously marked as different".into(),
-                })?
+                })?;
+            (receipt, target_id)
         };
-        let clusters =
-            load_clusters_with_thumbnail_paths(db, drive_root, Some(args.target_id)).await?;
+        let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(target_id)).await?;
         let cluster = clusters
             .into_iter()
-            .find(|c| c.id == args.target_id)
+            .find(|c| c.id == target_id)
             .ok_or_else(|| CommandError::not_found("person", args.target_id))?;
         Ok(PeopleMergeResultDto {
             person: cluster.into(),

@@ -18,6 +18,9 @@
                   system-ui, "Helvetica Neue", Arial, sans-serif;
   --font-mono:    "JetBrains Mono", ui-monospace, "SF Mono",
                   Menlo, Consolas, monospace;
+  /* Memory, trip and story titles: a book's title page, not a label */
+  --font-story:   "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype",
+                  Georgia, serif;
 
   /* Type scale */
   --t-xs:      0.72rem;

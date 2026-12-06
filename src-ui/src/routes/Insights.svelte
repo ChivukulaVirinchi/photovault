@@ -425,8 +425,7 @@
           {#each (showAllCities ? d.top_locations : d.top_locations.slice(0, PEEK)) as l (l.city + l.country)}
             <li>
               <a href={placeHref(l.city, l.country)} class="place-row">
-                <span class="city">{l.city}</span>
-                <span class="country">, {l.country}</span>
+                <span class="city">{l.city}<span class="country">, {l.country}</span></span>
                 <span class="muted small mono">{l.photo_count}</span>
               </a>
             </li>
@@ -677,7 +676,7 @@
     font-weight: 600;
     color: var(--ink);
   }
-  .country { color: var(--ink-muted); }
+  .country { color: var(--ink-muted); font-weight: 400; }
   .place-row .muted { margin-left: auto; }
 
   .more {

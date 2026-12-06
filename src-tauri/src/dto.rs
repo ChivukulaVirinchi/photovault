@@ -569,6 +569,7 @@ impl From<MemoryCard> for MemoryCardDto {
             smriti::services::memories::MemoryKind::FallbackWindow => "fallback_window",
             smriti::services::memories::MemoryKind::SeasonalRecap => "seasonal_recap",
             smriti::services::memories::MemoryKind::PersonStory => "person_story",
+            smriti::services::memories::MemoryKind::TogetherStory => "together_story",
             smriti::services::memories::MemoryKind::PlaceStory => "place_story",
             smriti::services::memories::MemoryKind::YearRecap => "year_recap",
         };

@@ -115,6 +115,7 @@
     if (kind === "on_this_day") return "From this day";
     if (kind === "fallback_window") return "From your library";
     if (kind === "person_story") return "Together over time";
+    if (kind === "together_story") return "Side by side";
     if (kind === "place_story") return "A place in your story";
     if (kind === "seasonal_recap" || kind === "year_recap") return "A look back";
     return kind

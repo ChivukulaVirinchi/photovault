@@ -143,6 +143,7 @@
     if (kind === "on_this_day") return "From this day";
     if (kind === "fallback_window") return "From your library";
     if (kind === "person_story") return "Together over time";
+    if (kind === "together_story") return "Side by side";
     if (kind === "place_story") return "A place in your story";
     if (kind === "seasonal_recap" || kind === "year_recap") return "A look back";
     return kind
@@ -326,21 +327,25 @@
     gap: 4px;
     color: #ebedf0;
   }
+  /* Read over any photo: light on the dark fade, never the accent blue. */
   .kind {
     font-size: var(--t-xs);
-    color: var(--accent);
+    color: rgba(255, 255, 255, 0.78);
     text-transform: uppercase;
-    letter-spacing: 0.12em;
-    font-weight: 600;
+    letter-spacing: 0.16em;
+    font-weight: 500;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
   }
   h3 {
-    font-family: var(--font-display);
-    font-size: var(--t-2xl);
-    font-weight: 500;
-    color: #e7eaf0;
-    line-height: 1.1;
-    font-variation-settings: "opsz" 60;
+    font-family: var(--font-story);
+    font-size: 2rem;
+    font-weight: 600;
+    color: #f4f1ea;
+    line-height: 1.05;
+    letter-spacing: -0.005em;
     margin: 0;
+    text-wrap: balance;
+    text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
   }
   .count {
     font-size: var(--t-xs);

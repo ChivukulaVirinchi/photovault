@@ -7,6 +7,9 @@ import "@fontsource/jetbrains-mono/500.css";
 // like PhotoDetail's "when" date and PageHero. Italic 500 only,
 // ~30 KB, latin subset.
 import "@fontsource/cormorant-garamond/500-italic.css";
+// Upright 600 for memory and story titles: the moments that should read
+// like a keepsake, not a file name (`--font-story`).
+import "@fontsource/cormorant-garamond/600.css";
 import App from "./App.svelte";
 import "./app.css";
 

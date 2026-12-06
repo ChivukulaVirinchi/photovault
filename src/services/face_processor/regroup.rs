@@ -454,7 +454,10 @@ fn write_groups(
                     "INSERT INTO face_clusters (face_count, photo_count) VALUES (0, 0)",
                     [],
                 )?;
-                tx.last_insert_rowid()
+                let id = tx.last_insert_rowid();
+                // A reused id is a new person, not where an old one went.
+                tx.execute("DELETE FROM cluster_redirects WHERE old_id = ?1", [id])?;
+                id
             }
         };
         if groups[g].members.len() > 1 {
@@ -494,6 +497,7 @@ fn write_groups(
                 .max_by_key(|(id, n)| (**n, -**id))
                 .map(|(id, _)| *id)
         }) {
+            crate::db::face_repo::FaceRepo::redirect_tx(&tx, old, new)?;
             tx.execute(
                 "UPDATE OR IGNORE cluster_cannot_merge SET cluster_a_id = ?2 WHERE cluster_a_id = ?1",
                 params![old, new],
@@ -629,6 +633,27 @@ pub fn doubtful_faces(conn: &Connection, cluster: i64) -> rusqlite::Result<Vec<i
         .collect();
     doubtful.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     Ok(doubtful.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Every person's doubtful faces ([`doubtful_faces`]), the people with the
+/// most doubts first. This is everything worth asking the user about; the
+/// faces that clearly belong are never questions.
+pub fn all_doubts(conn: &Connection) -> rusqlite::Result<Vec<(i64, Vec<i64>)>> {
+    let clusters: Vec<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT id FROM face_clusters WHERE face_count >= 2 ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = Vec::new();
+    for cluster in clusters {
+        let doubts = doubtful_faces(conn, cluster)?;
+        if !doubts.is_empty() {
+            out.push((cluster, doubts));
+        }
+    }
+    out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+    Ok(out)
 }
 
 /// Unconfirmed faces of `cluster` that look much more like `face` than like

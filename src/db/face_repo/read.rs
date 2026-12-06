@@ -1,6 +1,6 @@
 //! Read/query methods for FaceRepo.
 
-use rusqlite::{params, params_from_iter, Result as SqliteResult};
+use rusqlite::{params, params_from_iter, OptionalExtension, Result as SqliteResult};
 
 use crate::ml::FaceEmbedding;
 
@@ -96,6 +96,35 @@ impl<'a> FaceRepo<'a> {
     }
 
     /// Get all clusters, ordered by photo count descending
+    /// The person `id` is now: itself while it exists, else wherever a
+    /// merge or a regroup folded it into. `None` when there's no such person.
+    pub fn resolve_cluster(&self, id: i64) -> SqliteResult<Option<i64>> {
+        let exists = |id: i64| -> SqliteResult<bool> {
+            self.conn
+                .prepare_cached("SELECT 1 FROM face_clusters WHERE id = ?1")?
+                .exists([id])
+        };
+        let mut current = id;
+        for _ in 0..8 {
+            if exists(current)? {
+                return Ok(Some(current));
+            }
+            let next: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT new_id FROM cluster_redirects WHERE old_id = ?1",
+                    [current],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match next {
+                Some(next) if next != current => current = next,
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     pub fn get_all_clusters(&self) -> SqliteResult<Vec<FaceClusterRecord>> {
         let mut stmt = self.conn.prepare(
             r#"
@@ -1094,5 +1123,32 @@ mod tests {
             similar.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn a_merged_or_regrouped_person_is_found_where_they_went() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::create_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id) VALUES (1), (2), (3);
+             INSERT INTO photos (id, file_path, file_name, file_hash, file_size) VALUES (1, 'a', 'a', 'a', 1);
+             INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height, confidence, embedding, cluster_id)
+               VALUES (1, 1, 0, 0, 1, 1, 1, zeroblob(16), 1), (2, 1, 0, 0, 1, 1, 1, zeroblob(16), 2);",
+        )
+        .unwrap();
+        let repo = FaceRepo::new(&conn);
+        assert_eq!(repo.resolve_cluster(1).unwrap(), Some(1));
+        let receipt = repo.merge_clusters(1, 2).unwrap().unwrap();
+        assert_eq!(repo.resolve_cluster(1).unwrap(), Some(2));
+        // Then 2 is folded into 3: 1 follows along.
+        repo.merge_clusters(2, 3).unwrap().unwrap();
+        assert_eq!(repo.resolve_cluster(1).unwrap(), Some(3));
+        assert_eq!(repo.resolve_cluster(2).unwrap(), Some(3));
+        assert_eq!(repo.resolve_cluster(99).unwrap(), None);
+        // Undoing brings the person back under their own id.
+        let _ = receipt;
+        conn.execute("INSERT INTO face_clusters (id) VALUES (1)", [])
+            .unwrap();
+        assert_eq!(repo.resolve_cluster(1).unwrap(), Some(1));
     }
 }

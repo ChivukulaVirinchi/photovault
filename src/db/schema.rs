@@ -14,6 +14,7 @@ pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(SCHEMA_SQL)?;
     conn.execute_batch(SEMANTIC_REVISION_SQL)?;
     conn.execute_batch(TASTE_SQL)?;
+    conn.execute_batch(CURATION_SQL)?;
     tracing::info!("Database schema created successfully");
     Ok(())
 }
@@ -37,6 +38,25 @@ END;
 CREATE TRIGGER IF NOT EXISTS semantic_revision_photo_delete AFTER DELETE ON photos BEGIN
     UPDATE semantic_revision SET revision = revision + 1 WHERE id = 1;
 END;
+";
+
+/// What Smriti knows about how good a photo is and what's in it (see
+/// `services::quality` and `services::scenes`), and where a person went when
+/// regrouping folded them into someone else.
+pub(crate) const CURATION_SQL: &str = "
+CREATE TABLE IF NOT EXISTS photo_quality (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    sharpness REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_scenes (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    scene TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_photo_scenes_scene ON photo_scenes(scene);
+CREATE TABLE IF NOT EXISTS cluster_redirects (
+    old_id INTEGER PRIMARY KEY,
+    new_id INTEGER NOT NULL
+);
 ";
 
 /// What the user does with photos (looks at again, shares) and the taste

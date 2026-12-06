@@ -1,6 +1,7 @@
 //! Photos that are clutter rather than memories: notes, receipts,
 //! screenshots, photos of screens (see `smriti::services::junk`). Found by
-//! visual search when it's installed, else screenshots by name.
+//! visual search when it's installed, else screenshots by name. The same
+//! pass labels what photos show (`smriti::services::scenes`), for titles.
 //!
 //! Working it out loads the visual model, which takes seconds the first
 //! time, so callers never wait for it: [`known`] answers from what was
@@ -61,11 +62,49 @@ pub fn known(
 
 fn find(drive_root: &Path, runner: &Runner) -> Option<HashSet<i64>> {
     let conn = smriti::db::open_secondary(&smriti::db::db_path_for(drive_root)).ok()?;
+    label_scenes(drive_root, runner, &conn);
     match crate::commands::assistant::junk_groups(drive_root, runner, &conn, None) {
         Ok(groups) => Some(groups.into_iter().flat_map(|(_, ids)| ids).collect()),
         Err(e) => {
             tracing::debug!("clutter unavailable: {e}");
             None
+        }
+    }
+}
+
+/// Label what new photos show, with the visual model already loaded for
+/// clutter. Kept in the library, so each photo is looked at once.
+fn label_scenes(drive_root: &Path, runner: &Runner, conn: &rusqlite::Connection) {
+    use smriti::services::scenes::{self, SceneModel};
+    static MODEL: std::sync::OnceLock<SceneModel> = std::sync::OnceLock::new();
+    let svc = SemanticSearchService::new(drive_root);
+    let usable = svc
+        .status(conn)
+        .is_ok_and(|s| s.assets_installed && s.onnx_runtime_installed && s.indexed_photos > 0);
+    if !usable {
+        return;
+    }
+    if MODEL.get().is_none() {
+        let Ok(mut runner) = runner.lock() else {
+            return;
+        };
+        if runner.is_none() {
+            *runner = SemanticSearchService::model_runner().ok();
+        }
+        if let Some(runner) = runner.as_mut() {
+            match SceneModel::new(runner) {
+                Ok(model) => {
+                    let _ = MODEL.set(model);
+                }
+                Err(e) => tracing::debug!("scene descriptions unavailable: {e}"),
+            }
+        }
+    }
+    if let Some(model) = MODEL.get() {
+        match scenes::label_pending(conn, &svc, model) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("Scenes labelled for {n} photos"),
+            Err(e) => tracing::debug!("scenes not labelled: {e}"),
         }
     }
 }

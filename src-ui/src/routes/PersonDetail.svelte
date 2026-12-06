@@ -21,6 +21,7 @@
   import ReassignFaceDialog from "../lib/components/ReassignFaceDialog.svelte";
   import KSimilarDialog from "../lib/components/KSimilarDialog.svelte";
   import FaceCell from "../lib/components/FaceCell.svelte";
+  import { events } from "../lib/api/events";
   import Check from "lucide-svelte/icons/check";
   import Search from "lucide-svelte/icons/search";
   import type { PersonDto, PhotoSummaryDto } from "../lib/api/types";
@@ -241,7 +242,18 @@
     if (scrollEl && resizeObserver) resizeObserver.observe(scrollEl);
     const detachVirtual = galleryVirtual.attach();
     window.addEventListener("keydown", onGlobalKey);
+    // Regrouping can move this person under another id, or change their
+    // photos: follow them, and show what changed.
+    const regrouped = events.onPeopleRegrouped(() => {
+      if (!mounted || actionBusy || verifyBusy) return;
+      void people.get(id).then((found) => {
+        if (!mounted || followed(found)) return;
+        if (found.photo_count !== person?.photo_count) void load();
+        else person = found;
+      }).catch(() => {});
+    });
     return () => {
+      void regrouped.then((off) => off());
       detachVirtual();
       resizeObserver?.disconnect();
       saveScroll();
@@ -250,6 +262,14 @@
       window.removeEventListener("keydown", onGlobalKey);
     };
   });
+
+  /// The person this page asked for now lives under another id (a merge or
+  /// a regroup folded them in): open that one instead.
+  function followed(found: PersonDto): boolean {
+    if (found.id === id) return false;
+    location.replace(`#/person?id=${found.id}`);
+    return true;
+  }
 
   async function load() {
     const seq = ++loadSeq;
@@ -271,8 +291,11 @@
     hasMore = false;
     selection.clear();
     try {
-      const [nextPerson, photoPage, facePage] = await Promise.all([
-        people.get(personId),
+      const nextPerson = await people.get(personId);
+      if (!mounted || seq !== loadSeq) return;
+      // Merged or regrouped since this page's link was made: follow them.
+      if (followed(nextPerson)) return;
+      const [photoPage, facePage] = await Promise.all([
         people.photosByPerson(personId, null, 500),
         people.faceList(personId, "doubtful", null, 12),
       ]);

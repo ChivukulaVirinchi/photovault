@@ -731,14 +731,28 @@ pub async fn albums_suggestions_list(
         });
         let photos = PhotoRepo::new(&conn);
         for s in &mut suggestions {
-            if !s.cover_photo_id.is_some_and(|id| clutter.contains(&id)) {
-                continue;
+            // Titles and covers as Smriti knows the photos now (scenes,
+            // sharpness, names learned since the idea was found). A new
+            // title is kept, so accepting the idea names the album by it.
+            if let Some(title) =
+                smriti::services::album_suggestions::fresh_title(&conn, &s.kind, &s.photo_ids)
+            {
+                if title != s.title {
+                    let _ = conn.execute(
+                        "UPDATE album_suggestions SET title = ?1 WHERE id = ?2",
+                        rusqlite::params![title, s.id],
+                    );
+                    s.title = title;
+                }
             }
             let better = smriti::services::album_suggestions::pick_cover_avoiding(
                 &conn,
                 &s.photo_ids,
                 &clutter,
             );
+            if better == s.cover_photo_id {
+                continue;
+            }
             if let Some(photo) = better.and_then(|id| photos.get_by_id(id).ok().flatten()) {
                 s.cover_photo_id = Some(photo.id);
                 s.cover_thumbnail_path = photo.thumbnail_path;

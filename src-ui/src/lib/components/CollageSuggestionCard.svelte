@@ -165,14 +165,19 @@
     letter-spacing: 0.12em;
     font-weight: 600;
   }
+  /* Two lines before it shortens: a title cut mid-word reads as a bug. */
   .title {
-    font-family: var(--font-display);
-    font-size: var(--t-base);
-    line-height: 1.2;
+    font-family: var(--font-story);
+    font-size: var(--t-xl);
+    font-weight: 600;
+    line-height: 1.15;
     color: var(--ink);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    text-wrap: balance;
   }
   .count { font-size: var(--t-xs); color: var(--ink-muted); }
   .dismiss {

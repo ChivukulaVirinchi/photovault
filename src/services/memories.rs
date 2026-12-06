@@ -1,7 +1,7 @@
 //! Memories — "N years ago today" style rediscovery.
 //!
 //! Generators: OnThisDay, FallbackWindow, SeasonalRecap, PersonStory,
-//! PlaceStory, YearRecap — one ranker, one hero-selector, one block filter.
+//! TogetherStory, PlaceStory, YearRecap — one ranker, one hero-selector, one block filter.
 //! Memories are computed per-day from `photos` / `faces` / `memory_blocks`;
 //! nothing is persisted except the user's block preferences.
 
@@ -95,6 +95,9 @@ pub enum MemoryKind {
     FallbackWindow,
     SeasonalRecap,
     PersonStory,
+    /// Two people who keep turning up together, year after year, named or
+    /// not: siblings, a couple, best friends.
+    TogetherStory,
     PlaceStory,
     /// Ultimate fallback: surfaces "X years ago" with photos from a prior
     /// year when no other generator produced anything. Guarantees a sparse
@@ -209,6 +212,11 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
         person_story(conn, today).map_err(|e| format!("PersonStory query failed: {e}"))?
     {
         all.push(person);
+    }
+    if let Some(pair) =
+        together_story(conn, today).map_err(|e| format!("TogetherStory query failed: {e}"))?
+    {
+        all.push(pair);
     }
     if let Some(place) =
         place_story(conn, today).map_err(|e| format!("PlaceStory query failed: {e}"))?
@@ -341,7 +349,7 @@ fn retitle(
             story::month_back(story::month_name(today.month()), memory.year, &facts())
         }
         MemoryKind::YearRecap => story::year_back(memory.year, &facts()),
-        MemoryKind::PersonStory | MemoryKind::PlaceStory => return,
+        MemoryKind::PersonStory | MemoryKind::TogetherStory | MemoryKind::PlaceStory => return,
     };
 }
 
@@ -381,7 +389,9 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              || '|' || (SELECT ifnull(group_concat(id || '=' || name), '') FROM face_clusters
                         WHERE name IS NOT NULL)
              || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)
-             || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')"#,
+             || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')
+             || '|' || (SELECT count(*) FROM photo_quality)
+             || '|' || (SELECT count(*) FROM photo_scenes)"#,
         [],
         |row| row.get(0),
     )?;
@@ -430,6 +440,7 @@ fn memory_id(kind: MemoryKind, year: i32, today: NaiveDate) -> MemoryId {
             MemoryKind::FallbackWindow => "fw",
             MemoryKind::SeasonalRecap => "sr",
             MemoryKind::PersonStory => "person",
+            MemoryKind::TogetherStory => "together",
             MemoryKind::PlaceStory => "place",
             MemoryKind::YearRecap => "yr",
         },
@@ -746,6 +757,95 @@ fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memo
     }))
 }
 
+/// Two people photographed together, as the photo's main subjects (three
+/// faces at most), in at least three different years. Names aren't needed:
+/// faces are enough to see that two people keep turning up side by side.
+/// One pair a day, rotating, the pairs with the most years first.
+fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memory>> {
+    let mut stmt = conn.prepare(
+        r#"
+        WITH people AS (
+            SELECT DISTINCT f.photo_id, f.cluster_id,
+                   CAST(strftime('%Y', p.date_taken) AS INTEGER) AS yr,
+                   p.date_taken, p.is_favorite
+            FROM faces f
+            JOIN photos p ON p.id = f.photo_id
+            JOIN face_clusters fc ON fc.id = f.cluster_id
+            WHERE p.is_trashed = FALSE
+              AND f.user_confirmed >= 0
+              AND p.date_taken IS NOT NULL
+              AND fc.face_count >= 5
+              AND NOT EXISTS (SELECT 1 FROM memory_blocks mb
+                              WHERE mb.kind = 'person' AND mb.target_key = CAST(f.cluster_id AS TEXT))
+              AND (SELECT COUNT(*) FROM faces g
+                   WHERE g.photo_id = p.id AND g.user_confirmed >= 0 AND g.cluster_id IS NOT NULL) <= 3
+        ),
+        pairs AS (
+            SELECT a.cluster_id AS ca, b.cluster_id AS cb, a.photo_id, a.yr, a.date_taken, a.is_favorite
+            FROM people a JOIN people b ON a.photo_id = b.photo_id AND a.cluster_id < b.cluster_id
+        ),
+        ranked AS (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY ca, cb, yr ORDER BY is_favorite DESC, date_taken DESC, photo_id DESC
+            ) AS rn
+            FROM pairs
+        )
+        SELECT ca, cb, GROUP_CONCAT(photo_id), MIN(yr), MAX(yr),
+               COUNT(DISTINCT yr) AS year_count, COUNT(*) AS photo_count
+        FROM ranked
+        WHERE rn <= 6
+        GROUP BY ca, cb
+        HAVING year_count >= 3 AND photo_count >= 8
+        ORDER BY year_count DESC, photo_count DESC, ca, cb
+        LIMIT 12
+        "#,
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i32>(3)?,
+        ))
+    })?;
+    let candidates = rows.collect::<SqliteResult<Vec<_>>>()?;
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let (a, b, ids, first_year) = &candidates[today.ordinal0() as usize % candidates.len()];
+    let name = |id: i64| -> SqliteResult<Option<String>> {
+        Ok(conn
+            .query_row("SELECT name FROM face_clusters WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty()))
+    };
+    let (name_a, name_b) = (name(*a)?, name(*b)?);
+    let named_person = name_a.is_some() || name_b.is_some();
+    let title = match (name_a, name_b) {
+        (Some(x), Some(y)) => format!("{x} and {y}, through the years"),
+        (Some(x), None) | (None, Some(x)) => format!("{x} and a familiar face, over the years"),
+        (None, None) => "Side by side, through the years".to_string(),
+    };
+    Ok(Some(Memory {
+        id: format!("together-{a}_{b}-{}-{:03}", today.year(), today.ordinal()),
+        kind: MemoryKind::TogetherStory,
+        title,
+        photo_ids: parse_ids(ids),
+        hero_photo_id: 0,
+        hero_thumbnail_path: None,
+        score: 0.0,
+        year: *first_year,
+        has_faces: true,
+        favorites: 0,
+        named_person,
+        hide_key: String::new(),
+    }))
+}
+
 /// Rotate one non-home place photographed in at least three different years.
 fn place_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memory>> {
     // The same home the trips and titles use.
@@ -946,8 +1046,36 @@ fn curate_photos(conn: &Connection, memories: &mut Vec<Memory>) -> SqliteResult<
         memory.photo_ids = curated.iter().map(|c| c.id).collect();
         scores.extend(curated.iter().filter(|c| !c.video).map(|c| (c.id, c.score)));
     }
-    memories.retain(|m| !m.photo_ids.is_empty());
+    let mut keep = Vec::with_capacity(memories.len());
+    for m in memories.iter() {
+        keep.push(worth_showing(conn, &m.photo_ids)?);
+    }
+    let mut keep = keep.into_iter();
+    memories.retain(|_| keep.next().unwrap_or(false));
     Ok(scores)
+}
+
+/// Good photos a memory needs before it's shown. One blurry photo of a
+/// Tuesday is not a memory; four good ones of it might be.
+pub const MIN_GOOD_PHOTOS: usize = 4;
+
+/// Whether a memory's (already curated) photos are enough to show: at
+/// least [`MIN_GOOD_PHOTOS`], or any photo the user marked a favourite.
+pub fn worth_showing(conn: &Connection, ids: &[i64]) -> SqliteResult<bool> {
+    if ids.len() >= MIN_GOOD_PHOTOS {
+        return Ok(true);
+    }
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM photos WHERE id IN ({marks}) AND is_favorite = TRUE)"
+        ),
+        rusqlite::params_from_iter(ids),
+        |row| row.get(0),
+    )
 }
 
 // ---------- Hero selection ----------
@@ -1116,8 +1244,9 @@ fn hide_key(memory: &Memory, main_day: Option<&str>) -> String {
             None => format!("year:{}", memory.year),
         },
         MemoryKind::YearRecap => format!("year:{}", memory.year),
-        // "person-<cluster>-<year>-<day>" / "place-<hash>-<year>-<day>".
-        MemoryKind::PersonStory | MemoryKind::PlaceStory => memory
+        // "person-<cluster>-<year>-<day>" / "together-<a>_<b>-<year>-<day>" /
+        // "place-<hash>-<year>-<day>".
+        MemoryKind::PersonStory | MemoryKind::TogetherStory | MemoryKind::PlaceStory => memory
             .id
             .rsplitn(3, '-')
             .nth(2)
@@ -1179,6 +1308,8 @@ fn rank(
         let kind_factor = match m.kind {
             MemoryKind::SeasonalRecap => 1.5,
             MemoryKind::PersonStory | MemoryKind::PlaceStory => 1.8,
+            // The kind people stop scrolling for.
+            MemoryKind::TogetherStory => 2.0,
             _ => 1.0,
         };
         let less = if hidden_of(kind_prefix(m.kind)) >= HIDDEN_BEFORE_LESS {
@@ -1220,6 +1351,7 @@ fn kind_prefix(kind: MemoryKind) -> &'static str {
         MemoryKind::SeasonalRecap => "month:",
         MemoryKind::YearRecap => "year:",
         MemoryKind::PersonStory => "person:",
+        MemoryKind::TogetherStory => "together:",
         MemoryKind::PlaceStory => "place:",
     }
 }
@@ -1360,7 +1492,9 @@ mod tests {
     #[test]
     fn cached_cards_follow_library_changes() {
         let conn = fresh_db();
-        insert_photo(&conn, 1, "2022-04-15 10:00:00");
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2022-04-15 10:00:00");
+        }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         assert_eq!(generate_for_today_cached(&conn, today).unwrap().len(), 1);
         conn.execute("UPDATE photos SET is_trashed = TRUE WHERE id = 1", [])
@@ -1396,12 +1530,14 @@ mod tests {
     #[test]
     fn on_this_day_matches_prior_year() {
         let conn = fresh_db();
-        insert_photo(&conn, 1, "2022-04-15 10:00:00");
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2022-04-15 10:00:00");
+        }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         let cards = generate_for_today(&conn, today).unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].kind, MemoryKind::OnThisDay);
-        assert_eq!(cards[0].photo_count, 1);
+        assert_eq!(cards[0].photo_count, 4);
     }
 
     #[test]
@@ -1453,8 +1589,9 @@ mod tests {
     #[test]
     fn a_hidden_memory_stays_hidden_on_later_days() {
         let conn = fresh_db();
-        insert_photo(&conn, 1, "2022-04-15 10:00:00");
-        insert_photo(&conn, 2, "2022-04-15 11:00:00");
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2022-04-15 10:00:00");
+        }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         let card = generate_for_today(&conn, today).unwrap().remove(0);
         assert_eq!(card.hide_key, "day:2022-04-15");
@@ -1551,7 +1688,10 @@ mod tests {
     #[test]
     fn fallback_only_when_on_this_day_empty() {
         let conn = fresh_db();
-        insert_photo(&conn, 1, "2023-04-13 10:00:00"); // 3 days before, NOT today
+        // 3 days before, NOT today
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2023-04-13 10:00:00");
+        }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         let cards = generate_for_today(&conn, today).unwrap();
         assert_eq!(cards.len(), 1);
@@ -1587,8 +1727,10 @@ mod tests {
     #[test]
     fn year_recap_does_not_fire_when_others_qualify() {
         let conn = fresh_db();
-        // Photo from today's date 4 years ago — on_this_day will fire.
-        insert_photo(&conn, 1, "2022-04-15 10:00:00");
+        // Photos from today's date 4 years ago — on_this_day will fire.
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2022-04-15 10:00:00");
+        }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         let cards = generate_for_today(&conn, today).unwrap();
         assert!(cards.iter().any(|c| c.kind == MemoryKind::OnThisDay));
@@ -1690,5 +1832,74 @@ mod tests {
             .find(|card| card.kind == MemoryKind::PlaceStory)
             .unwrap();
         assert_eq!(story.title, "Back to Goa, through the years");
+    }
+
+    #[test]
+    fn a_memory_needs_four_good_photos_or_a_favourite() {
+        let conn = fresh_db();
+        for id in 1..=4 {
+            insert_photo(&conn, id, "2022-05-01 10:00:00");
+        }
+        assert!(!worth_showing(&conn, &[]).unwrap());
+        assert!(!worth_showing(&conn, &[1, 2, 3]).unwrap());
+        assert!(worth_showing(&conn, &[1, 2, 3, 4]).unwrap());
+        conn.execute("UPDATE photos SET is_favorite = TRUE WHERE id = 2", [])
+            .unwrap();
+        assert!(worth_showing(&conn, &[2]).unwrap());
+    }
+
+    fn insert_face(conn: &Connection, photo: i64, cluster: i64) {
+        conn.execute(
+            "INSERT INTO faces (photo_id, bbox_x, bbox_y, bbox_width, bbox_height, confidence, embedding, cluster_id)
+             VALUES (?1, 0.3, 0.3, 0.2, 0.2, 0.9, zeroblob(16), ?2)",
+            rusqlite::params![photo, cluster],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn two_people_together_across_years_make_a_memory_without_names() {
+        let conn = fresh_db();
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id, face_count, photo_count) VALUES (1, 9, 9), (2, 9, 9), (3, 9, 9);",
+        )
+        .unwrap();
+        let mut id = 0;
+        for year in [2015, 2018, 2022] {
+            for month in 1..=3 {
+                id += 1;
+                insert_photo(&conn, id, &format!("{year}-0{month}-10 10:00:00"));
+                insert_face(&conn, id, 1);
+                insert_face(&conn, id, 2);
+            }
+        }
+        // A crowd photo with the third person doesn't count as "together".
+        id += 1;
+        insert_photo(&conn, id, "2019-01-01 10:00:00");
+        for cluster in [1, 3, 3, 3] {
+            insert_face(&conn, id, cluster);
+        }
+        let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
+        let story = together_story(&conn, today).unwrap().expect("a pair");
+        assert_eq!(story.kind, MemoryKind::TogetherStory);
+        assert_eq!(story.title, "Side by side, through the years");
+        assert_eq!(story.photo_ids.len(), 9);
+        assert!(story.id.starts_with("together-1_2-"));
+        assert_eq!(hide_key(&story, None), "together:1_2");
+
+        conn.execute("UPDATE face_clusters SET name = 'Asha' WHERE id = 1", [])
+            .unwrap();
+        conn.execute("UPDATE face_clusters SET name = 'Ravi' WHERE id = 2", [])
+            .unwrap();
+        let named = together_story(&conn, today).unwrap().unwrap();
+        assert_eq!(named.title, "Asha and Ravi, through the years");
+
+        // Hidden from memories: no pair with them.
+        conn.execute(
+            "INSERT INTO memory_blocks (kind, target_key) VALUES ('person', '2')",
+            [],
+        )
+        .unwrap();
+        assert!(together_story(&conn, today).unwrap().is_none());
     }
 }

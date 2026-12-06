@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 36;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 37;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -172,6 +172,13 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
     }
     if current_version < 36 {
         migrate_v35_to_v36(conn)?;
+    }
+    if current_version < 37 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(super::schema::CURATION_SQL)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (37)", [])?;
+        tx.commit()?;
+        tracing::info!("Migrated database to schema version 37 (photo quality, scenes)");
     }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);

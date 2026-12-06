@@ -12,7 +12,7 @@ use crate::{CommandError, CommandResult};
 use std::collections::HashSet;
 
 /// A memory without its clutter. A cover that was clutter moves to the
-/// best photo left; a memory with nothing left is dropped.
+/// best photo left; a memory with too little left is dropped.
 fn without_clutter(
     conn: &rusqlite::Connection,
     card: MemoryCardDto,
@@ -21,7 +21,10 @@ fn without_clutter(
     let mut card = card;
     let before = card.photo_ids.len();
     card.photo_ids.retain(|id| !clutter.contains(id));
-    if card.photo_ids.is_empty() {
+    // What's left must still be worth a card (see `memories::worth_showing`).
+    if before != card.photo_ids.len()
+        && !smriti::services::memories::worth_showing(conn, &card.photo_ids).unwrap_or(false)
+    {
         return None;
     }
     card.photo_count = card
@@ -339,6 +342,7 @@ fn learn_taste_in_background(drive_root: std::path::PathBuf) {
         let result = smriti::db::open_secondary(&smriti::db::db_path_for(&drive_root))
             .map_err(|e| e.to_string())
             .and_then(|conn| {
+                measure_quality(&conn, &drive_root);
                 if smriti::services::taste::is_stale(&conn).map_err(|e| e.to_string())? {
                     smriti::services::taste::learn(&conn, &drive_root).map(Some)
                 } else {
@@ -352,6 +356,27 @@ fn learn_taste_in_background(drive_root: std::path::PathBuf) {
         }
         RUNNING.store(false, Ordering::Release);
     });
+}
+
+/// Measure how sharp photos are (see `smriti::services::quality`), a batch
+/// at a time with a pause between, so it never competes with what the user
+/// is doing. A library is measured once; after that only new photos are.
+fn measure_quality(conn: &rusqlite::Connection, drive_root: &std::path::Path) {
+    let mut total = 0;
+    loop {
+        match smriti::services::quality::measure_pending(conn, drive_root, 100) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) => {
+                tracing::debug!("Photo quality not measured: {e}");
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if total > 0 {
+        tracing::info!("Photo quality measured for {total} photos");
+    }
 }
 
 /// One photo in a memory's story.

@@ -18,7 +18,7 @@
 </script>
 
 <script lang="ts">
-  import { countOf, dateRange } from "../lib/format";
+  import { countOf, spanLabel } from "../lib/format";
   import { photoLabel } from "../lib/a11y";
   import { trapFocus } from "../lib/actions/trapFocus";
   import { onMount } from "svelte";
@@ -438,7 +438,7 @@
           <strong class="title">{a.name}</strong>
           {#if a.date_range_start && a.date_range_end}
             <span class="dates mono small">
-              {dateRange(a.date_range_start, a.date_range_end)}
+              {spanLabel(a.date_range_start, a.date_range_end)}
             </span>
           {/if}
         </a>
@@ -472,7 +472,7 @@
               <span class="kind mono">{suggestionKindLabel(s.kind)}</span>
               <strong class="title">{t.title}</strong>
               {#if t.context}<span class="context small">{t.context}</span>{/if}
-              <span class="muted small">{countOf(s.photo_ids.length, "photo")} · click to preview</span>
+              <span class="muted small">{countOf(s.photo_ids.length, "photo")}</span>
             </div>
           </button>
         {/each}

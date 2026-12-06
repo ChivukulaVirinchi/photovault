@@ -40,3 +40,23 @@ export function dateRange(start: string, end: string): string {
   const b = shortDate(end);
   return a === b ? a : `${a} – ${b}`;
 }
+
+/** When something happened, the way people say it: "16 Jul 2024",
+ *  "Jul 2024", "Jan – Jul 2024", "Dec 2023 – Jan 2024". For captions under
+ *  albums and stories; exact numeric dates stay with `shortDate`. */
+export function spanLabel(start: string, end: string): string {
+  const a = new Date(start);
+  const b = new Date(end);
+  if (Number.isNaN(a.getTime())) return "";
+  if (Number.isNaN(b.getTime())) return spanLabel(start, start);
+  const month = (d: Date) => d.toLocaleDateString(undefined, { month: "short" });
+  const monthYear = (d: Date) => d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  const sameYear = a.getFullYear() === b.getFullYear();
+  const sameMonth = sameYear && a.getMonth() === b.getMonth();
+  if (sameMonth && a.getDate() === b.getDate()) {
+    return a.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  }
+  if (sameMonth) return monthYear(a);
+  if (sameYear) return `${month(a)} – ${monthYear(b)}`;
+  return `${monthYear(a)} – ${monthYear(b)}`;
+}

@@ -12,7 +12,7 @@ use rusqlite::{params, params_from_iter, Connection, Result as SqliteResult};
 
 use crate::db::album_suggestion_repo::AlbumSuggestionRepo;
 use crate::services::memories::{MemoryCard, MemoryKind};
-use crate::services::story;
+use crate::services::{quality, story};
 
 /// The largest collage the auto picker builds. Busier frames stop reading
 /// as one picture at the sizes collages are shared at.
@@ -191,7 +191,11 @@ fn load_candidates(
                   COALESCE((SELECT MAX(dgm.is_suggested_keep) FROM duplicate_group_members dgm
                             WHERE dgm.photo_id = p.id), 0),
                   p.media_type = 'video',
-                  (SELECT score FROM photo_taste WHERE photo_id = p.id)
+                  (SELECT score FROM photo_taste WHERE photo_id = p.id),
+                  (SELECT sharpness FROM photo_quality WHERE photo_id = p.id),
+                  (SELECT f.sharpness FROM faces f
+                   WHERE f.photo_id = p.id AND f.user_confirmed >= 0
+                   ORDER BY f.bbox_width * f.bbox_height DESC LIMIT 1)
            FROM photos p
            WHERE p.id IN ({placeholders})
              AND p.is_trashed = FALSE
@@ -219,6 +223,8 @@ fn load_candidates(
             duplicate_runner_up: row.get::<_, Option<i64>>(12)?.is_some()
                 && !row.get::<_, bool>(13)?,
             taste: row.get::<_, Option<f64>>(15)?.unwrap_or(0.0) as f32,
+            sharpness: row.get::<_, Option<f64>>(16)?.map(|s| s as f32),
+            face_sharpness: row.get::<_, Option<f64>>(17)?.map(|s| s as f32),
         };
         let mut groups = Vec::new();
         if let Some(group) = row.get::<_, Option<i64>>(10)? {
@@ -265,7 +271,16 @@ struct Signals {
     /// How close the photo is to what this person treasures, -1..1 (see
     /// `services::taste`); 0 until there's enough to know.
     taste: f32,
+    /// See `services::quality`; `None` until measured.
+    sharpness: Option<f32>,
+    /// The largest face's sharpness in its aligned crop, when measured.
+    face_sharpness: Option<f32>,
 }
+
+/// A face this soft is a blur where a person should be.
+const BLURRY_FACE: f32 = 60.0;
+/// A face this crisp is one people will want to look at.
+const CRISP_FACE: f32 = 150.0;
 
 impl Signals {
     /// How much this photo deserves a place in a collage, or `None` when it
@@ -280,7 +295,15 @@ impl Signals {
         if self.brightness.is_some_and(|b| !(0.1..=0.92).contains(&b)) {
             return None;
         }
+        // Out of focus or shaken: never a memory, unless it's a favourite.
+        let blurry = self.sharpness.is_some_and(|s| s < quality::BLURRY);
+        if blurry && !self.favorite {
+            return None;
+        }
         let mut score = 1.0_f32;
+        if self.sharpness.is_some_and(|s| s < quality::SOFT) {
+            score -= 0.5;
+        }
         if self.favorite {
             score += 3.0;
         }
@@ -293,6 +316,11 @@ impl Signals {
             // Group shots are good, crowds are hard to frame.
             if (2..=5).contains(&self.faces) {
                 score += 0.3;
+            }
+            match self.face_sharpness {
+                Some(s) if s < BLURRY_FACE => score -= 0.8,
+                Some(s) if s >= CRISP_FACE => score += 0.3,
+                _ => {}
             }
         }
         if let Some(b) = self.brightness {
@@ -468,6 +496,7 @@ impl SuggestionSource {
                 MemoryKind::FallbackWindow => "This week, years ago".into(),
                 MemoryKind::SeasonalRecap => "This month, years ago".into(),
                 MemoryKind::PersonStory => "Through the years".into(),
+                MemoryKind::TogetherStory => "Side by side".into(),
                 MemoryKind::PlaceStory => "A place you keep going back to".into(),
                 MemoryKind::YearRecap => "A year to remember".into(),
             },
@@ -737,6 +766,22 @@ mod tests {
         let picked = pick(&conn, &(1..=12).collect::<Vec<_>>());
         assert!(picked.contains(&4));
         assert_eq!(picked[0], 10);
+    }
+
+    #[test]
+    fn blurry_photos_are_left_out_unless_they_are_favourites() {
+        let conn = fresh_db();
+        for id in 1..=4 {
+            insert(&conn, id);
+        }
+        conn.execute_batch(
+            "INSERT INTO photo_quality (photo_id, sharpness) VALUES (1, 40), (2, 40), (3, 900);
+             UPDATE photos SET is_favorite = TRUE WHERE id = 2;",
+        )
+        .unwrap();
+        let picked = pick(&conn, &[1, 2, 3, 4]);
+        assert!(!picked.contains(&1), "blurry photo kept: {picked:?}");
+        assert!(picked.contains(&2) && picked.contains(&3) && picked.contains(&4));
     }
 
     #[test]

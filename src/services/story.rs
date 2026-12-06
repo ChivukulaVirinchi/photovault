@@ -1,12 +1,15 @@
 //! Titles for trips, days out, memories and collages, written from what the
-//! library actually knows: dates, places, named people and earlier visits.
-//! Nothing is guessed; when a detail isn't known the title simply leaves it
-//! out.
+//! library actually knows: dates, places, named people, earlier visits and
+//! what the photos show (see `scenes`). Nothing is guessed; when a detail
+//! isn't known the title simply leaves it out. A day of the week alone is
+//! never the point of a title: it's what's left when nothing else is known.
 
 use std::collections::HashMap;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
 use rusqlite::Connection;
+
+use crate::services::scenes::Scene;
 
 /// A title plus a short line of context under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +58,8 @@ pub struct Facts {
     pub photos: usize,
     pub latitude: Option<f64>,
     pub home: Option<(String, String)>,
+    /// What most of the photos show, when they clearly show something.
+    pub scene: Option<Scene>,
 }
 
 impl Facts {
@@ -156,6 +161,7 @@ impl Facts {
         if !latitudes.is_empty() {
             facts.latitude = Some(latitudes.iter().sum::<f64>() / latitudes.len() as f64);
         }
+        facts.scene = crate::services::scenes::dominant(conn, ids);
         facts
     }
 
@@ -258,6 +264,13 @@ pub fn trip(conn: &Connection, facts: &Facts) -> Story {
         route(&stops)
     } else if let Some(country) = &first_in_country {
         format!("First time in {country}")
+    } else if let Some(scene) = facts.scene.filter(|s| {
+        !matches!(
+            s,
+            Scene::Flight | Scene::Train | Scene::Road | Scene::Sunset
+        )
+    }) {
+        scene.title(Some(main), false)
     } else if earlier_years > 0 {
         format!("Back in {main}")
     } else if is_weekend(start.date(), end.date()) {
@@ -354,8 +367,8 @@ fn since(conn: &Connection, city: &str, before: NaiveDateTime) -> String {
 
 // ---------- Days out ----------
 
-/// A day or an evening: "Christmas Day with Meera", "A Sunday afternoon in
-/// Paris", "A Saturday evening at home".
+/// A day or an evening: "Christmas Day with Meera", "A birthday at home",
+/// "By the sea in Goa", "An evening with Meera", "A Sunday in Paris".
 pub fn moment(facts: &Facts) -> Story {
     let Some(start) = facts.start else {
         return Story {
@@ -364,10 +377,17 @@ pub fn moment(facts: &Facts) -> Story {
         };
     };
     let end = facts.end.unwrap_or(start);
-    let when = format!("{} {}", weekday(start.weekday()), daypart(start.hour()));
     let people = facts.regulars(0.25, 2);
     let away = facts.main_away_place().map(|p| p.city.clone());
     let at_home = facts.main_place().is_some() && away.is_none();
+    // "A Sunday" means something (a day off); "a Tuesday" doesn't, so
+    // weekdays give way to the part of the day.
+    let weekend = matches!(start.weekday(), Weekday::Sat | Weekday::Sun);
+    let when = if weekend {
+        format!("A {}", weekday(start.weekday()))
+    } else {
+        capitalise(&with_article(daypart(start.hour())))
+    };
 
     let title = if let Some(day) = holiday_day(start.date()) {
         if !people.is_empty() {
@@ -379,14 +399,25 @@ pub fn moment(facts: &Facts) -> Story {
         } else {
             day.to_string()
         }
+    } else if let Some(scene) = facts.scene {
+        let base = scene.title(away.as_deref(), at_home);
+        if people.is_empty() {
+            base
+        } else {
+            format!("{base} with {}", join(&people))
+        }
     } else if !people.is_empty() {
-        format!("A {when} with {}", join(&people))
+        format!("{when} with {}", join(&people))
     } else if let Some(city) = &away {
-        format!("A {when} in {city}")
+        format!("{when} in {city}")
     } else if at_home {
-        format!("A {when} at home")
+        format!("{when} at home")
     } else {
-        format!("A {when} worth keeping")
+        format!(
+            "One {} in {}",
+            daypart(start.hour()),
+            month_name(start.month())
+        )
     };
     let span = (end - start).num_minutes();
     let extra = (facts.photos >= 20 && span <= 6 * 60)
@@ -442,6 +473,11 @@ pub fn gathering(facts: &Facts) -> Story {
 /// "Three years ago today" grows a place or a person when one stands out:
 /// "Three years ago today, in Bern".
 pub fn looking_back(base: &str, facts: &Facts) -> String {
+    if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
+        let away = facts.main_away_place().map(|p| p.city.as_str());
+        let at_home = facts.main_place().is_some() && away.is_none();
+        return format!("{base}: {}", lower_first(&scene.title(away, at_home)));
+    }
     if let Some(place) = facts.main_away_place() {
         return format!("{base}, in {}", place.city);
     }
@@ -454,6 +490,11 @@ pub fn looking_back(base: &str, facts: &Facts) -> String {
 /// A month from an earlier year: "Bern, October 2023", "October 2023 with
 /// Meera", or "October 2023, a look back".
 pub fn month_back(month: &str, year: i32, facts: &Facts) -> String {
+    if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
+        let away = facts.main_away_place().map(|p| p.city.as_str());
+        let at_home = facts.main_place().is_some() && away.is_none();
+        return format!("{}, {month} {year}", scene.title(away, at_home));
+    }
     if let Some(place) = facts.main_away_place() {
         return format!("{}, {month} {year}", place.city);
     }
@@ -622,6 +663,26 @@ fn capitalise(text: &str) -> String {
     }
 }
 
+/// "afternoon" → "an afternoon".
+fn with_article(word: &str) -> String {
+    let vowel = word.chars().next().is_some_and(|c| "aeiou".contains(c));
+    format!("{} {word}", if vowel { "an" } else { "a" })
+}
+
+/// "A birthday at home" → "a birthday at home"; names stay capitalised.
+fn lower_first(text: &str) -> String {
+    match text.split_once(' ') {
+        Some((
+            first @ ("A" | "An" | "At" | "By" | "Up" | "On" | "Festival" | "Snow" | "Sunset"
+            | "Match"),
+            rest,
+        )) => {
+            format!("{} {rest}", first.to_lowercase())
+        }
+        _ => text.to_string(),
+    }
+}
+
 fn join(names: &[&str]) -> String {
     match names {
         [] => String::new(),
@@ -784,11 +845,25 @@ mod tests {
             ..Facts::default()
         };
         let story = moment(&facts);
-        assert_eq!(story.title, "A Sunday afternoon in Paris");
+        assert_eq!(story.title, "A Sunday in Paris");
         assert_eq!(story.context, "May 19, 2024 · 30 photos in three hours");
 
         facts.people = vec![("Meera".into(), 20)];
-        assert_eq!(moment(&facts).title, "A Sunday afternoon with Meera");
+        assert_eq!(moment(&facts).title, "A Sunday with Meera");
+
+        // A weekday is never the point: the part of the day is.
+        facts.start = Some(at(2024, 5, 21, 19));
+        facts.end = Some(at(2024, 5, 21, 21));
+        assert_eq!(moment(&facts).title, "An evening with Meera");
+        facts.people.clear();
+        assert_eq!(moment(&facts).title, "An evening in Paris");
+
+        // What the photos show comes first.
+        facts.scene = Some(Scene::Beach);
+        assert_eq!(moment(&facts).title, "By the sea in Paris");
+        facts.people = vec![("Meera".into(), 20)];
+        facts.scene = Some(Scene::Birthday);
+        assert_eq!(moment(&facts).title, "A birthday in Paris with Meera");
 
         facts.start = Some(at(2024, 12, 25, 10));
         facts.end = Some(at(2024, 12, 25, 12));
@@ -830,6 +905,31 @@ mod tests {
             "October 2023, a look back"
         );
         assert_eq!(year_back(2023, &home), "Your 2023");
+
+        let birthday = Facts {
+            scene: Some(Scene::Birthday),
+            ..home
+        };
+        assert_eq!(
+            looking_back("Three years ago today", &birthday),
+            "Three years ago today: a birthday at home"
+        );
+        assert_eq!(
+            month_back("October", 2023, &birthday),
+            "A birthday at home, October 2023"
+        );
+    }
+
+    #[test]
+    fn trips_say_what_they_were_about() {
+        let conn = conn();
+        let s = at(2023, 10, 15, 9);
+        let e = at(2023, 10, 18, 18);
+        let mut facts = trip_facts(vec![place("Dehradun", "India", 12, s)], s, e);
+        facts.scene = Some(Scene::Mountains);
+        assert_eq!(trip(&conn, &facts).title, "Up in the hills, Dehradun");
+        facts.scene = Some(Scene::Road);
+        assert_eq!(trip(&conn, &facts).title, "Autumn in Dehradun");
     }
 
     #[test]

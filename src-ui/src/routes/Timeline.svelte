@@ -1609,7 +1609,7 @@
           style="transform: translateY({v.offsets[i]}px); height: {row.height}px;"
         >
           {#if row.kind === "label"}
-            <span class="label">{row.label}</span>
+            <span class="day-label">{row.label}</span>
           {:else if row.kind === "photos"}
             <div
               class="photos"
@@ -1837,7 +1837,10 @@
     align-items: flex-end;
     padding-bottom: var(--s-1);
   }
-  .label {
+  /* Not the global .label (mono capitals): the same quiet style as the
+     sticky date above, so a day reads the same wherever it shows. */
+  .day-label {
+    font-family: var(--font-body);
     font-size: var(--t-sm);
     font-weight: 600;
     color: var(--ink);
@@ -1906,8 +1909,8 @@
     animation: pv-zoom-out-cell 240ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
     transform-origin: center center;
   }
-  .scroll.zoom-in .label,
-  .scroll.zoom-out .label {
+  .scroll.zoom-in .day-label,
+  .scroll.zoom-out .day-label {
     animation: pv-zoom-in-cell 240ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
   }
   .cell .check {

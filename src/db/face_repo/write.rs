@@ -249,6 +249,9 @@ impl<'a> FaceRepo<'a> {
             "DELETE FROM face_clusters WHERE id = ?1",
             params![source_id],
         )?;
+        // Anything still holding the old id (an open page, a list) finds
+        // the person where they went.
+        Self::redirect_tx(&tx, source_id, target_id)?;
 
         tx.commit()?;
         Ok(Some(MergeReceipt {
@@ -259,6 +262,24 @@ impl<'a> FaceRepo<'a> {
             face_ids,
             target_took_name,
         }))
+    }
+
+    /// Remember that person `old` is now `new`, and point anything that
+    /// went to `old` straight at `new`.
+    pub(crate) fn redirect_tx(tx: &rusqlite::Transaction, old: i64, new: i64) -> SqliteResult<()> {
+        if old == new {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE cluster_redirects SET new_id = ?2 WHERE new_id = ?1",
+            params![old, new],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO cluster_redirects (old_id, new_id) VALUES (?1, ?2)",
+            params![old, new],
+        )?;
+        tx.execute("DELETE FROM cluster_redirects WHERE old_id = new_id", [])?;
+        Ok(())
     }
 
     /// Undo a merge: bring the source person back with their faces and
@@ -273,6 +294,10 @@ impl<'a> FaceRepo<'a> {
                 receipt.source_name,
                 receipt.source_user_named
             ],
+        )?;
+        tx.execute(
+            "DELETE FROM cluster_redirects WHERE old_id = ?1",
+            params![receipt.source_id],
         )?;
         {
             let mut stmt =

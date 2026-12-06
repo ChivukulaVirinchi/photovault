@@ -22,6 +22,7 @@ pub mod memories;
 pub mod metadata_processor;
 pub mod path_util;
 pub mod photo_stacks;
+pub mod quality;
 #[cfg(feature = "raw")]
 pub mod raw_containers;
 #[cfg(feature = "raw")]
@@ -30,6 +31,7 @@ pub mod reel;
 pub mod reindexer;
 pub mod same_person;
 pub mod scanner;
+pub mod scenes;
 pub mod search;
 pub mod self_replace;
 pub mod semantic;

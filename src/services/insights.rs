@@ -118,16 +118,20 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
 
-    // 3. People count — distinct named clusters that have photos in scope
+    // 3. People count: people Smriti knows (named, or seen on three
+    // different days) with photos in scope. Counting only named people said
+    // "0 people" to everyone who hadn't named anyone yet.
     let people_count: i64 = conn.query_row(
         &format!(
-            "SELECT COUNT(DISTINCT fc.id)
+            "WITH {known}
+             SELECT COUNT(DISTINCT fc.id)
              FROM face_clusters fc
              JOIN faces f ON f.cluster_id = fc.id
              JOIN photos p ON p.id = f.photo_id
-             WHERE fc.name IS NOT NULL
+             WHERE fc.id IN (SELECT cluster_id FROM known)
                AND p.is_trashed = FALSE{}",
-            yc.replace(&dt, &normalized_datetime_sql("p.date_taken"))
+            yc.replace(&dt, &normalized_datetime_sql("p.date_taken")),
+            known = crate::services::album_suggestions::KNOWN_PEOPLE_CTE,
         ),
         [],
         |row| row.get(0),
@@ -457,12 +461,16 @@ pub fn compute_milestone_probe(conn: &Connection) -> SqliteResult<MilestoneProbe
     let year_of =
         |value: Option<String>| -> Option<i64> { value.and_then(|s| s.get(0..4)?.parse().ok()) };
     let people_count: i64 = conn.query_row(
-        "SELECT COUNT(DISTINCT fc.id)
-         FROM face_clusters fc
-         JOIN faces f ON f.cluster_id = fc.id
-         JOIN photos p ON p.id = f.photo_id
-         WHERE fc.name IS NOT NULL
-           AND p.is_trashed = FALSE",
+        &format!(
+            "WITH {known}
+             SELECT COUNT(DISTINCT fc.id)
+             FROM face_clusters fc
+             JOIN faces f ON f.cluster_id = fc.id
+             JOIN photos p ON p.id = f.photo_id
+             WHERE fc.id IN (SELECT cluster_id FROM known)
+               AND p.is_trashed = FALSE",
+            known = crate::services::album_suggestions::KNOWN_PEOPLE_CTE,
+        ),
         [],
         |row| row.get(0),
     )?;

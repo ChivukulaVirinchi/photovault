@@ -123,6 +123,10 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
            ORDER BY
              p.media_type = 'photo' DESC,
              p.is_favorite DESC,
+             -- A blurry cover is the first thing anyone sees; unmeasured
+             -- photos aren't held against.
+             COALESCE((SELECT q.sharpness >= {blurry} FROM photo_quality q WHERE q.photo_id = p.id), 1) DESC,
+             COALESCE((SELECT q.sharpness >= {soft} FROM photo_quality q WHERE q.photo_id = p.id), 1) DESC,
              COALESCE((
                SELECT MAX(psm.quality_score)
                FROM photo_stack_members psm
@@ -133,6 +137,8 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
              p.date_taken DESC
            LIMIT 1"#,
         in_clause,
+        blurry = crate::services::quality::BLURRY,
+        soft = crate::services::quality::SOFT,
     );
 
     let mut stmt = conn.prepare(&sql).ok()?;
@@ -146,6 +152,18 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
         .collect();
     stmt.query_row(&*param_refs, |row| row.get::<_, i64>(0))
         .ok()
+}
+
+/// A day out's or a gathering's title written again from what is known
+/// now: scenes found since, people named since. Trips keep theirs (they
+/// depend on where home was that year, worked out at detection). `None`
+/// when the kind isn't re-titled.
+pub fn fresh_title(conn: &Connection, kind: &str, photo_ids: &[i64]) -> Option<String> {
+    match kind {
+        "event" => Some(story::moment(&story::Facts::gather(conn, photo_ids)).joined()),
+        "gathering" => Some(story::gathering(&story::Facts::gather(conn, photo_ids)).joined()),
+        _ => None,
+    }
 }
 
 /// [`pick_cover`], passing over photos in `avoid` (screenshots, notes and
