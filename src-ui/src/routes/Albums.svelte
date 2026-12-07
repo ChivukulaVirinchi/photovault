@@ -159,7 +159,6 @@
     // frame, before the IPC even returns.
     const placeholderId = `pending-album-${Date.now()}`;
     jobs.register(placeholderId, "albumSuggestions");
-    toasts.success("Looking for trip and event patterns…");
     try {
       detectBusy = true;
       const r = await albums.suggestions.runDetection();

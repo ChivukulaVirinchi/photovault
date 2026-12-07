@@ -39,7 +39,7 @@ export function commandErrorMessage(error: unknown): string {
     case "library_closed":
       return "Open a library first.";
     case "drive_not_mounted":
-      return `Drive not mounted: ${e.path ?? ""}`.trim();
+      return `${e.path ?? "That folder"} isn't connected. Plug in its drive and try again.`;
     case "ml_unavailable":
     case "conflict":
       return e.reason ?? "Operation unavailable";

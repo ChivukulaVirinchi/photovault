@@ -160,13 +160,16 @@ impl Moment {
             .map(str::to_string)
             .collect();
         m.you = named_you || you_are_in(conn, ids);
-        m.group = Some(match facts.faces {
-            0 | 1 => "alone",
-            2 => "two",
-            3..=5 => "small group",
-            6..=12 => "big group",
-            _ => "crowd",
-        });
+        // Only people the library knows are counted, so none known says
+        // nothing about who was there.
+        m.group = match facts.faces {
+            0 => None,
+            1 => Some("alone"),
+            2 => Some("two"),
+            3..=5 => Some("small group"),
+            6..=12 => Some("big group"),
+            _ => Some("crowd"),
+        };
         m.things = concepts::dominant(conn, ids);
         if m.things.is_empty() {
             if let Some(thing) = facts.scene.and_then(scene_thing) {

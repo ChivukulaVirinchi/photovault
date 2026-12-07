@@ -14,7 +14,7 @@ use crate::db::face_repo::FaceRepo;
 use crate::db::Database;
 use crate::db::InferredIdentityRepo;
 use crate::ml::{
-    ClusterInput, FaceClusterer, FaceDetector, FaceEmbedder, FaceEmbedding, OnnxRuntime,
+    FaceDetector, FaceEmbedder, FaceEmbedding, OnnxRuntime,
 };
 use crate::services::image_utils::apply_exif_orientation;
 use crate::services::path_util::safe_join_relative;

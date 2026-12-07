@@ -469,17 +469,17 @@
     {#if others.length > 0}
       <section class="singletons" class:alone={yours.length === 0}>
         <header class="singletons-head">
-          <button class="fold" onclick={() => (showOthers = !showOthers)} aria-expanded={showOthers}>
+          <button class="fold" onclick={() => (showOthers = !showOthers)} aria-expanded={showOthers || yours.length === 0}>
             <h3 class="singletons-title">
               Others in your photos
               <span class="singletons-count mono">{others.length.toLocaleString()}</span>
             </h3>
           </button>
           <p class="singletons-hint">
-            Faces seen once, or only in the background. Open one to name them or join them to someone above.
+            Faces seen once, or only in the background. Open one to name them{yours.length > 0 ? " or join them to someone above" : ""}.
           </p>
         </header>
-        {#if showOthers}
+        {#if showOthers || yours.length === 0}
           <div class="singletons-grid">
             {#each others as c (c.id)}
               <a class="singleton-card" href="#/person?id={c.id}">
@@ -719,6 +719,14 @@
     text-align: left;
   }
   .fold:hover .singletons-title { color: var(--ink); }
+  .fold .singletons-title::after {
+    content: "›";
+    display: inline-block;
+    margin-left: var(--s-2);
+    color: var(--ink-muted);
+    transition: transform var(--t-fast) var(--ease);
+  }
+  .fold[aria-expanded="true"] .singletons-title::after { transform: rotate(90deg); }
   .link-button {
     background: none;
     border: 0;

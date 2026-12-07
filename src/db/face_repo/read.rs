@@ -51,13 +51,6 @@ impl<'a> FaceRepo<'a> {
         )
     }
 
-    /// Get unclustered faces with photo_id and embeddings.
-    pub fn get_unclustered_faces_with_photo_embeddings(
-        &self,
-    ) -> SqliteResult<Vec<(i64, i64, FaceEmbedding)>> {
-        self.get_unclustered_embeddings_after(0)
-    }
-
     /// Streaming assignment considers only newly committed faces.
     pub fn get_unclustered_embeddings_after(
         &self,
@@ -1068,7 +1061,7 @@ mod tests {
         .unwrap();
 
         let faces = FaceRepo::new(&conn)
-            .get_unclustered_faces_with_photo_embeddings()
+            .get_unclustered_embeddings_after(0)
             .unwrap();
 
         assert_eq!(

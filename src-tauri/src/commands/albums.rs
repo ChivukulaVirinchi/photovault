@@ -1107,27 +1107,27 @@ pub async fn albums_suggestions_run_detection(
         // diagnoses first.
         let was_cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
         let message = if was_cancelled {
-            "Album suggestion detection cancelled.".to_string()
+            "Stopped looking for album ideas.".to_string()
         } else if !suggestions.is_empty() {
             format!(
-                "{} suggestion{} ready to review.",
+                "{} album idea{} ready.",
                 suggestions.len(),
                 if suggestions.len() == 1 { "" } else { "s" }
             )
         } else if diag.total_photos_with_date < 20 {
             // Trip detection needs at least ~20 dated photos to find
             // anything worth surfacing.
-            "Need more dated photos for trip detection (about 20+).".to_string()
+            "With a few more dated photos, Smriti can suggest albums.".to_string()
         } else if diag.photos_with_gps == 0 {
             // Honest answer for old / DSLR libraries: no GPS to work
             // with, and "Fill in place names" can't synthesise GPS
             // where none exists.
-            "These photos have no GPS metadata, so trip detection can't run on this library."
+            "These photos don't say where they were taken, so there are no trips to suggest."
                 .to_string()
         } else if diag.photos_with_city == 0 {
-            "Photos have GPS coordinates but no place names. Run ‘Fill in place names’ in Settings to unlock trip suggestions.".to_string()
+            "Fill in place names in Settings, and Smriti can suggest trips.".to_string()
         } else {
-            "No new patterns this round.".to_string()
+            "No new album ideas this time.".to_string()
         };
 
         emit(

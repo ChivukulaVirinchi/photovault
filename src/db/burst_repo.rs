@@ -428,11 +428,6 @@ impl<'a> BurstRepo<'a> {
         Ok(photo_ids)
     }
 
-    /// Delete a burst group
-    pub fn delete_group(&self, group_id: i64) -> SqliteResult<()> {
-        delete_group_in_conn(self.conn, group_id)
-    }
-
     /// Mark a burst group as handled without deleting its member set.
     pub fn dismiss_group(&self, group_id: i64) -> SqliteResult<()> {
         let updated = self.conn.execute(

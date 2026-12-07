@@ -210,7 +210,7 @@
         <div class="card-wrap">
         <a
           class="card"
-          href="#/memory?id={c.id}"
+          href="#/memory?id={c.id}&play=1"
           use:thumbnailOnVisible={{
             id: c.hero_photo_id,
             thumbnailPath: c.hero_thumbnail_path,

@@ -175,11 +175,18 @@
     return () => (window.cancelIdleCallback ? window.cancelIdleCallback(handle) : window.clearTimeout(handle));
   });
 
+  let booting = $state(true);
+
   onMount(() => {
     parseHash();
     window.addEventListener("hashchange", parseHash);
     window.addEventListener("keydown", onKey);
-    libraryStore.refresh();
+    // Straight back into the last library, as if it was never closed; the
+    // picker only when there is none or it can't be reached.
+    libraryStore.refresh().then(async () => {
+      const last = libraryStore.remembered[0];
+      if (!libraryStore.isOpen && last) await libraryStore.open(last).catch(() => {});
+    }).finally(() => (booting = false));
     settingsStore.load();
     // Single global subscription to all long-job progress events. Per-
     // route progress UI reads from this store, so navigation never
@@ -332,7 +339,9 @@
   <SmartSetupDialog />
 {/if}
 
-{#if !libraryStore.isOpen}
+{#if booting}
+  <!-- Reopening the last library: nothing to show for that moment. -->
+{:else if !libraryStore.isOpen}
   {#if route.path === "/settings"}
     <div class="main no-library-main">
       <Lazy load={loadSettings} title="Settings" />
@@ -401,7 +410,7 @@
         {:else if route.path === "/album" && intParam("id") != null}
           <Lazy load={loadAlbumDetail} title="Album" props={{ id: intParam("id")! }} />
         {:else if route.path === "/memory" && route.params.id}
-          <Lazy load={loadMemoryDetail} title="Memory" props={{ id: route.params.id }} />
+          <Lazy load={loadMemoryDetail} title="Memory" props={{ id: route.params.id, play: route.params.play === "1" }} />
         {:else if route.path === "/duplicate" && positiveIntParam("id") != null}
           <Lazy load={loadDuplicateDetail} title="Duplicate group" props={{ id: positiveIntParam("id")! }} />
         {:else if route.path === "/burst" && positiveIntParam("id") != null}

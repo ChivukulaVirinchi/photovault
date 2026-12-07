@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_TIMES_SHOWN: i64 = 6;
 
 /// A persisted album suggestion.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AlbumSuggestionRecord {
     pub id: i64,

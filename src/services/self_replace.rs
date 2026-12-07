@@ -25,7 +25,6 @@ use super::update_checker::{LatestRelease, ReleaseAsset};
 
 /// What happened when the user clicked "Download update".
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // variant payload fields are observed via match
                     // arms; Rust's dead-code pass can't see through.
 pub enum InstallOutcome {
     /// The running binary was replaced in place. The UI should prompt

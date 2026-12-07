@@ -5,7 +5,6 @@ use rusqlite::{params, types::ToSql, Connection, Result as SqliteResult};
 use super::MAX_ROWS_PER_INSERT;
 
 /// Album record for list views (cover + summary info)
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AlbumRecord {
     pub id: i64,

@@ -20,7 +20,6 @@ pub struct SearchResult {
 }
 
 /// Search results grouped by date.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SearchResultGroup {
     pub date: String,

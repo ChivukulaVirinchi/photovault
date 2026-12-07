@@ -20,7 +20,6 @@ use std::path::Path;
 /// (`MsiInstaller` on Windows, `MacOsApp` on macOS); allow dead-code
 /// at the type level so non-target-OS builds don't fail `-D warnings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum InstallMethod {
     /// Self-contained binary — AppImage on Linux, portable zip on
     /// Windows, or the tar.gz unpacked anywhere. `self_replace` can

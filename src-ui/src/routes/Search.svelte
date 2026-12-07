@@ -573,7 +573,14 @@
 
   /// Things to try, from this library: its people, places and years.
   let ideas = $state<string[]>([]);
+  /// The people seen most, as faces to start from.
+  let faces = $state<PersonDto[]>([]);
   function loadIdeas() {
+    people.list({ minPhotos: 3 })
+      .then((list) => {
+        if (mounted) faces = list.filter((p) => p.representative_thumbnail_path && !p.set_aside).slice(0, 12);
+      })
+      .catch(() => {});
     routeCache
       .get("search:ideas", async () => {
         const d = await insights.compute(null);
@@ -924,6 +931,16 @@
     {/if}
   {:else if !loading}
     <div class="empty">
+      {#if faces.length > 0}
+        <div class="faces" aria-label="Your people">
+          {#each faces as f (f.id)}
+            <a class="face" href="#/person?id={f.id}">
+              <img src={thumbUrl(libraryStore.driveRoot, f.representative_thumbnail_path) ?? ""} alt="" />
+              <span>{f.is_you ? "You" : f.name ?? ""}</span>
+            </a>
+          {/each}
+        </div>
+      {/if}
       <p>Try a person, a place, a year, or anything you remember about the photo.</p>
       {#if ideas.length > 0}
         <div class="ideas" aria-label="Ideas from your library">
@@ -1147,6 +1164,32 @@
     color: var(--hot);
     border-color: color-mix(in oklab, var(--hot) 45%, var(--line));
   }
+  .faces {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-4);
+    margin-bottom: var(--s-6);
+  }
+  .face {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--s-2);
+    width: 84px;
+    color: var(--ink-soft);
+    font-size: var(--t-sm);
+    text-decoration: none;
+  }
+  .face img {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    object-fit: cover;
+    transition: transform var(--t-fast) var(--ease);
+  }
+  .face:hover img { transform: scale(1.06); }
+  .face span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ideas {
     display: flex;
     flex-wrap: wrap;

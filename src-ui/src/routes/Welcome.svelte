@@ -111,6 +111,10 @@
       (p) => !libraryStore.drives.some((d) => d.path === p),
     ),
   );
+  /// On a drive that is plugged in now (unknown until drives are listed).
+  const connected = (p: string) =>
+    libraryStore.drives.length === 0 ||
+    libraryStore.drives.some((d) => p.toLowerCase().startsWith(d.path.toLowerCase()));
   const schemaTooNew = $derived(
     libraryStore.unsupportedSchema ??
       (libraryStore.lastError?.kind === "schema_too_new" ? libraryStore.lastError : null),
@@ -247,7 +251,7 @@
                   <strong>{libraryTitle(p, extraRemembered)}</strong>
                   <span class="drive-path mono">{p}</span>
                 </span>
-                <span class="badge">Indexed</span>
+                {#if !connected(p)}<span class="badge away">Not connected</span>{/if}
               </button>
             </li>
           {/each}
@@ -497,7 +501,7 @@
     border: 1px solid transparent;
     flex-shrink: 0;
   }
-  .badge.fresh {
+  .badge.fresh, .badge.away {
     background: transparent;
     color: var(--ink-muted);
     border-color: var(--line);

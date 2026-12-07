@@ -1287,7 +1287,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "hnsw_clustering")]
     fn cached_search_refreshes_replaced_vectors_without_count_change() {
         let dir = tempdir().unwrap();
         let conn = Connection::open_in_memory().unwrap();

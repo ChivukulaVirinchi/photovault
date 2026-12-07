@@ -980,7 +980,7 @@ fn software_name(value: &exif::Value) -> Option<String> {
     let mut names: Vec<String> = Vec::new();
     for part in parts {
         let text = String::from_utf8_lossy(part);
-        let text = text.trim_matches(|c: char| c == ' ' || c.is_whitespace());
+        let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
         if !text.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(text)) {
             names.push(text.to_string());
         }
@@ -1087,7 +1087,7 @@ mod software_tests {
 
     #[test]
     fn empty_software_values_are_dropped() {
-        let v = exif::Value::Ascii(vec![b"mediatek".to_vec(), Vec::new(), b" ".to_vec()]);
+        let v = exif::Value::Ascii(vec![b"mediatek".to_vec(), Vec::new(), b"\0".to_vec()]);
         assert_eq!(software_name(&v).as_deref(), Some("mediatek"));
         let v = exif::Value::Ascii(vec![b"".to_vec()]);
         assert_eq!(software_name(&v), None);

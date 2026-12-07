@@ -371,19 +371,6 @@ impl<'a> DuplicateRepo<'a> {
         tx.commit()
     }
 
-    /// Delete a duplicate group (after resolution)
-    pub fn delete_group(&self, group_id: i64) -> SqliteResult<()> {
-        self.conn.execute(
-            "DELETE FROM duplicate_group_members WHERE group_id = ?1",
-            params![group_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM duplicate_groups WHERE id = ?1",
-            params![group_id],
-        )?;
-        Ok(())
-    }
-
     /// Mark a duplicate group as handled without deleting its hash.
     pub fn dismiss_group(&self, group_id: i64) -> SqliteResult<()> {
         let updated = self.conn.execute(

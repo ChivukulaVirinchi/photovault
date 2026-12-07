@@ -23,7 +23,6 @@ pub struct DetectedSuggestion {
     pub fingerprint: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct SuggestionDiagnostics {
     pub total_photos_with_date: i64,

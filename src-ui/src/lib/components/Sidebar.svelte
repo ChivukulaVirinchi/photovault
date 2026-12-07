@@ -25,9 +25,9 @@
   type Item = { path: string; label: string; icon: typeof IconType };
   const items: Item[] = [
     { path: "/timeline",   label: "Timeline",   icon: Clock      },
+    { path: "/memories",   label: "Memories",   icon: Sparkles   },
     { path: "/people",     label: "People",     icon: Users      },
     { path: "/albums",     label: "Albums",     icon: FolderOpen },
-    { path: "/memories",   label: "Memories",   icon: Sparkles   },
     { path: "/search",     label: "Search",     icon: Search     },
     { path: "/assistant",  label: "Assistant",  icon: Bot        },
     { path: "/map",        label: "Map",        icon: MapIcon    },
@@ -152,6 +152,7 @@
         <a
           href="#{item.path}"
           data-tab
+          class:tidy={item.path === "/duplicates"}
           class:active={isActive(item.path)}
           aria-current={isActive(item.path) ? "page" : undefined}
           title={n ? `${item.label} (Ctrl+${n})` : item.path === "/settings" ? "Settings (Ctrl+,)" : item.label}
@@ -303,6 +304,10 @@
     padding: 9px 0;
     margin-left: 0;
     width: 100%;
+  }
+  /* Housekeeping pages, set apart from the ones for looking at photos. */
+  nav a.tidy {
+    margin-top: var(--s-5);
   }
   nav a :global(.nav-icon),
   nav .nav-action :global(.nav-icon) {

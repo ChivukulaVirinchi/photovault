@@ -1155,18 +1155,16 @@
 {/if}
 
 <style>
+  /* The photo has the whole window, as in any photo viewer. */
   .detail {
-    height: 100vh;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
     display: flex;
     flex-direction: column;
     background: var(--bg);
   }
-  .detail.immersive {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: #000;
-  }
+  .detail.immersive { background: #000; }
   .detail.immersive .viewer-row {
     grid-template-columns: 1fr;
   }

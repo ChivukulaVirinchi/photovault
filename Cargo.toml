@@ -42,11 +42,6 @@ exclude = [
 # MSI ships without HEIC for now; the libheif Windows build chain
 # is fragile and slated for v1.1.
 #
-# `hnsw_clustering` swaps Stage B agglomerative complete-link for
-# HNSW-based approximate nearest neighbor + union-find. Quadratic
-# cost goes away — clustering scales linearly past the legacy 800-face
-# cap. Default-on; can be disabled to A/B against the original.
-#
 # `raw` enables embedded-JPEG-preview decoding for TIFF-based RAW
 # formats (NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF, RWL, SRW, RAF).
 # No new crate dep — uses kamadak-exif (already on the dep graph) to
@@ -55,9 +50,8 @@ exclude = [
 # extraction is pure Rust + byte slicing. Disable to A/B against a
 # no-RAW build or to shrink the dispatch surface in a constrained
 # context (it's a single function arm, but the option exists).
-default = ["hnsw_clustering", "raw"]
+default = ["raw"]
 heic = ["dep:libheif-rs"]
-hnsw_clustering = ["dep:hnsw_rs"]
 raw = []
 
 [lib]
@@ -105,11 +99,6 @@ image = { version = "0.25", default-features = false, features = ["rayon", "bmp"
 # `v1_17`..`v1_21`, `libheif-sys` refuses to build with
 # "you MUST enable one of the crate features".
 libheif-rs = { version = "2", optional = true, default-features = false, features = ["v1_17"] }
-
-# Approximate nearest-neighbor index for face clustering. Pure Rust,
-# no system deps. Behind `hnsw_clustering` feature (default-on) so we
-# can A/B against the legacy complete-link path during rollout.
-hnsw_rs = { version = "0.3", optional = true }
 
 # Perceptual-hash duplicate detection. 64-bit DCT hash, ~1 ms per
 # image when run against the cached Small thumbnail.

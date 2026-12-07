@@ -55,7 +55,7 @@ jobs:
       # `heic` feature pins to `libheif-rs` which needs a system
       # libheif we'd otherwise have to install for a docs-only run.
       - name: Build API docs (rustdoc)
-        run: cargo doc --no-deps -p smriti --features hnsw_clustering
+        run: cargo doc --no-deps -p smriti
         env:
           RUSTDOCFLAGS: '-D warnings'
 

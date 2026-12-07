@@ -26,8 +26,10 @@
   import StoryPlayer from "../lib/components/StoryPlayer.svelte";
   import { chapters } from "../lib/chapters";
 
-  interface Props { id: string }
-  let { id }: Props = $props();
+  /// `play`: opened to watch it, so it starts as a story and closing it
+  /// goes back to wherever it was opened from.
+  interface Props { id: string; play?: boolean }
+  let { id, play = false }: Props = $props();
 
   let card = $state<MemoryCard | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
@@ -36,7 +38,8 @@
   let showAddDialog = $state(false);
   let scrollEl = $state<HTMLDivElement | undefined>(undefined);
   let actionBusy = $state(false);
-  let playing = $state(false);
+  // svelte-ignore state_referenced_locally
+  let playing = $state(play);
   let loadSeq = 0;
   let mounted = true;
   let scrollRestored = false;
@@ -267,7 +270,7 @@
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}
 
 {#if playing}
-  <StoryPlayer memoryId={id} onclose={() => (playing = false)} />
+  <StoryPlayer memoryId={id} onclose={() => (play ? history.back() : (playing = false))} />
 {/if}
 
 <div class="page-scroll" bind:this={scrollEl} use:marqueeSelect={{ getAllIds: () => photos.map((p) => p.id) }}>
