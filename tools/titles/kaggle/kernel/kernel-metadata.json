@@ -1,0 +1,16 @@
+{
+  "id": "chivukulavirinchi/smriti-title-writer",
+  "title": "smriti-title-writer",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "dataset_sources": [
+    "chivukulavirinchi/smriti-title-pairs"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

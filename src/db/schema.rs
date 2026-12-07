@@ -16,6 +16,7 @@ pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(TASTE_SQL)?;
     conn.execute_batch(CURATION_SQL)?;
     conn.execute_batch(PEOPLE_MARKS_SQL)?;
+    conn.execute_batch(CONCEPTS_SQL)?;
     tracing::info!("Database schema created successfully");
     Ok(())
 }
@@ -69,6 +70,15 @@ CREATE TABLE IF NOT EXISTS person_marks (
     set_aside INTEGER NOT NULL DEFAULT 0,
     is_you INTEGER NOT NULL DEFAULT 0,
     birthday TEXT
+);
+";
+
+/// Up to three things each photo shows (see `services::concepts`), comma
+/// separated; empty when nothing stood out.
+pub(crate) const CONCEPTS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS photo_concepts (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    concepts TEXT NOT NULL
 );
 ";
 

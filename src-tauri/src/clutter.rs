@@ -75,8 +75,10 @@ fn find(drive_root: &Path, runner: &Runner) -> Option<HashSet<i64>> {
 /// Label what new photos show, with the visual model already loaded for
 /// clutter. Kept in the library, so each photo is looked at once.
 fn label_scenes(drive_root: &Path, runner: &Runner, conn: &rusqlite::Connection) {
+    use smriti::services::concepts::{self, ConceptModel};
     use smriti::services::scenes::{self, SceneModel};
     static MODEL: std::sync::OnceLock<SceneModel> = std::sync::OnceLock::new();
+    static THINGS: std::sync::OnceLock<ConceptModel> = std::sync::OnceLock::new();
     let svc = SemanticSearchService::new(drive_root);
     let usable = svc
         .status(conn)
@@ -98,6 +100,14 @@ fn label_scenes(drive_root: &Path, runner: &Runner, conn: &rusqlite::Connection)
                 }
                 Err(e) => tracing::debug!("scene descriptions unavailable: {e}"),
             }
+            if THINGS.get().is_none() {
+                match ConceptModel::new(runner) {
+                    Ok(model) => {
+                        let _ = THINGS.set(model);
+                    }
+                    Err(e) => tracing::debug!("photo things unavailable: {e}"),
+                }
+            }
         }
     }
     if let Some(model) = MODEL.get() {
@@ -105,6 +115,13 @@ fn label_scenes(drive_root: &Path, runner: &Runner, conn: &rusqlite::Connection)
             Ok(0) => {}
             Ok(n) => tracing::info!("Scenes labelled for {n} photos"),
             Err(e) => tracing::debug!("scenes not labelled: {e}"),
+        }
+    }
+    if let Some(model) = THINGS.get() {
+        match concepts::label_pending(conn, &svc, model) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("Things found in {n} photos"),
+            Err(e) => tracing::debug!("things not found: {e}"),
         }
     }
 }

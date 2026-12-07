@@ -264,8 +264,22 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
     // Titles last, so only the cards shown pay for the lookups.
     let home =
         crate::services::album_suggestions::home(conn).map(|(city, country, _, _)| (city, country));
+    let mut written: Vec<String> = Vec::new();
     for memory in &mut all {
         retitle(conn, memory, today, &home);
+        // A title written for these photos, when the title model is
+        // installed and one of its drafts is true to them.
+        if let Some(t) = crate::services::title_writer::title_for(
+            conn,
+            writer_kind(memory.kind),
+            &memory.photo_ids,
+            today,
+            &memory.id,
+            &written,
+        ) {
+            memory.title = t;
+        }
+        written.push(memory.title.clone());
     }
     // Two cards with the same title each say when.
     let dates: Vec<Option<NaiveDate>> = all.iter().map(|m| first_day(conn, &m.photo_ids)).collect();
@@ -370,6 +384,19 @@ fn retitle(
     };
 }
 
+/// The kind of moment the title model knows a memory as.
+fn writer_kind(kind: MemoryKind) -> &'static str {
+    match kind {
+        MemoryKind::OnThisDay | MemoryKind::FallbackWindow => "on_this_day",
+        MemoryKind::SeasonalRecap => "month_back",
+        MemoryKind::YearRecap | MemoryKind::YearInReview => "year",
+        MemoryKind::PersonStory => "person_story",
+        MemoryKind::TogetherStory => "together",
+        MemoryKind::PlaceStory => "place_story",
+        MemoryKind::Birthday => "birthday",
+    }
+}
+
 /// [`generate_for_today`], reused while the library is unchanged. Memories,
 /// a memory's detail page and the suggested collages all need today's cards,
 /// and building them scans the whole library, so they're built once and
@@ -409,6 +436,7 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')
              || '|' || (SELECT count(*) FROM photo_quality)
              || '|' || (SELECT count(*) FROM photo_scenes)
+             || '|' || (SELECT count(*) FROM photo_concepts)
              || '|' || (SELECT ifnull(group_concat(cluster_id || ':' || set_aside || is_you
                                                    || ifnull(birthday, '')), '')
                         FROM person_marks)"#,

@@ -169,10 +169,19 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
 /// depend on where home was that year, worked out at detection). `None`
 /// when the kind isn't re-titled.
 pub fn fresh_title(conn: &Connection, kind: &str, photo_ids: &[i64]) -> Option<String> {
+    let writer_kind = match kind {
+        "event" => "day_out",
+        "gathering" => "gathering",
+        _ => return None,
+    };
+    let key = format!("{kind}-{}", photo_ids.first().copied().unwrap_or(0));
+    let today = chrono::Local::now().date_naive();
+    if let Some(t) = crate::services::title_writer::title_for(conn, writer_kind, photo_ids, today, &key, &[]) {
+        return Some(t);
+    }
     match kind {
         "event" => Some(story::moment(&story::Facts::gather(conn, photo_ids)).joined()),
-        "gathering" => Some(story::gathering(&story::Facts::gather(conn, photo_ids)).joined()),
-        _ => None,
+        _ => Some(story::gathering(&story::Facts::gather(conn, photo_ids)).joined()),
     }
 }
 

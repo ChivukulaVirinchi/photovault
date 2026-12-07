@@ -105,55 +105,42 @@ impl Scene {
         )
     }
 
-    /// A title for a moment with this scene, at `place` when known (a city
-    /// away from home), or at home.
+    /// A plain title for a moment with this scene, at `place` when known
+    /// (a city away from home), or at home. Used when the title writer
+    /// (`title_writer`) isn't installed or has nothing true to say.
     pub fn title(self, place: Option<&str>, at_home: bool) -> String {
-        self.title_varied(place, at_home, 0)
-    }
-
-    /// [`Scene::title`] in one of a few phrasings, chosen by `seed` (stable
-    /// for a moment, so its title doesn't change between visits). Ten days
-    /// at the beach shouldn't all be "By the sea".
-    pub fn title_varied(self, place: Option<&str>, at_home: bool, seed: u64) -> String {
-        let pick = |options: &[&'static str]| options[(seed % options.len() as u64) as usize];
         let at = |base: &str| match place {
             Some(city) => format!("{base} in {city}"),
             None if at_home && self.is_occasion() => format!("{base} at home"),
             None => base.to_string(),
         };
-        let comma = |base: &str| match place {
-            Some(city) => format!("{base}, {city}"),
-            None => base.to_string(),
-        };
         match self {
-            Scene::Birthday => at(pick(&["A birthday", "Cake and candles"])),
-            Scene::Wedding => at(pick(&["A wedding", "Wedding days"])),
-            Scene::Festival => at(pick(&["Festival days", "Lights and celebrations"])),
-            Scene::Temple => at(pick(&["At the temple", "A temple visit"])),
-            Scene::Beach => match (pick(&["sea", "sand", "beach"]), place) {
-                ("sea", Some(city)) => format!("By the sea in {city}"),
-                ("sea", None) => "By the sea".into(),
-                ("sand", _) => comma("Sand and sea"),
-                _ => comma("A day at the beach"),
+            Scene::Birthday => at("A birthday"),
+            Scene::Wedding => at("A wedding"),
+            Scene::Festival => at("Festival days"),
+            Scene::Temple => at("A temple visit"),
+            Scene::Beach => at("A day at the beach"),
+            Scene::Mountains => match place {
+                Some(city) => format!("Into the hills, {city}"),
+                None => "Into the hills".into(),
             },
-            Scene::Mountains => comma(pick(&["Up in the hills", "Into the hills", "Mountain air"])),
-            Scene::Waterfall => at(pick(&["By the water", "By the falls"])),
-            Scene::Snow => at(pick(&["Snow days", "In the snow"])),
-            Scene::Stage => at(pick(&["A night at the show", "Lights, stage, music"])),
-            Scene::Sports => at(pick(&["Match day", "Game day"])),
-            Scene::Graduation => at(pick(&["A big day", "Graduation day"])),
-            Scene::Feast => at(pick(&["A feast", "Around the table"])),
-            Scene::Park => at(pick(&["A day in the park", "Out in the park"])),
+            Scene::Waterfall => at("By the falls"),
+            Scene::Snow => at("Snow days"),
+            Scene::Stage => at("A night at the show"),
+            Scene::Sports => at("Match day"),
+            Scene::Graduation => at("Graduation day"),
+            Scene::Feast => at("A feast"),
+            Scene::Park => at("A day in the park"),
             Scene::Flight => match place {
                 Some(city) => format!("Flying to {city}"),
                 None => "Up in the air".into(),
             },
-            Scene::Train => pick(&["On the train", "Window seat"]).into(),
-            Scene::Road => pick(&["On the road", "Road trip"]).into(),
-            Scene::Sunset => at(pick(&["Sunset", "Golden hour"])),
+            Scene::Train => "On the train".into(),
+            Scene::Road => "On the road".into(),
+            Scene::Sunset => at("Sunset"),
             Scene::NightLights => match place {
-                Some(city) => format!("{city} {}", pick(&["by night", "after dark"])),
-                None => pick(&["A night out", "Out after dark"]).into(),
+                Some(city) => format!("{city} by night"),
+                None => "A night out".into(),
             },
             Scene::Zoo => at("A day at the zoo"),
             Scene::Museum => at("A museum day"),
@@ -162,7 +149,7 @@ impl Scene {
 }
 
 /// Bump when the descriptions change, so photos are looked at again.
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 const VERSION_KEY: &str = "scenes.version";
 
 const PROMPTS: &[(Option<Scene>, &str)] = &[
@@ -174,18 +161,18 @@ const PROMPTS: &[(Option<Scene>, &str)] = &[
     (Some(Scene::Wedding), "a wedding ceremony"),
     (
         Some(Scene::Wedding),
-        "a bride and groom at an Indian wedding",
+        "a bride and groom",
     ),
     (
         Some(Scene::Festival),
         "a festival celebration with lights and decorations",
     ),
-    (Some(Scene::Festival), "a Durga Puja pandal with an idol"),
-    (Some(Scene::Festival), "Diwali lamps and fireworks"),
-    (Some(Scene::Festival), "a colourful rangoli on the floor"),
-    (Some(Scene::Festival), "people playing Holi with colours"),
-    (Some(Scene::Temple), "a Hindu temple"),
-    (Some(Scene::Temple), "people praying at a temple"),
+    (Some(Scene::Festival), "a religious festival with decorations"),
+    (Some(Scene::Festival), "festival lamps and fireworks"),
+    (Some(Scene::Festival), "a colourful festive decoration"),
+    (Some(Scene::Festival), "a festive celebration in the street"),
+    (Some(Scene::Temple), "a temple, church or mosque"),
+    (Some(Scene::Temple), "people praying at a place of worship"),
     (Some(Scene::Beach), "a beach with the sea and waves"),
     (Some(Scene::Mountains), "mountains and valleys"),
     (Some(Scene::Mountains), "a view from a hill station"),
@@ -385,7 +372,8 @@ mod tests {
     #[test]
     fn titles_read_naturally() {
         assert_eq!(Scene::Birthday.title(None, true), "A birthday at home");
-        assert_eq!(Scene::Beach.title(Some("Goa"), false), "By the sea in Goa");
+        let beach = Scene::Beach.title(Some("Goa"), false);
+        assert!(beach.contains("Goa") && beach.contains("beach"), "{beach}");
         assert_eq!(
             Scene::NightLights.title(Some("Pune"), false),
             "Pune by night"

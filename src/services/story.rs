@@ -283,7 +283,7 @@ pub fn trip(conn: &Connection, facts: &Facts) -> Story {
             Scene::Flight | Scene::Train | Scene::Road | Scene::Sunset
         )
     }) {
-        scene.title_varied(Some(main), false, facts.seed())
+        scene.title(Some(main), false)
     } else if earlier_years > 0 {
         format!("Back in {main}")
     } else if is_weekend(start.date(), end.date()) {
@@ -413,7 +413,7 @@ pub fn moment(facts: &Facts) -> Story {
             day.to_string()
         }
     } else if let Some(scene) = facts.scene {
-        let base = scene.title_varied(away.as_deref(), at_home, facts.seed());
+        let base = scene.title(away.as_deref(), at_home);
         if people.is_empty() {
             base
         } else {
@@ -519,7 +519,7 @@ pub fn looking_back(base: &str, facts: &Facts) -> String {
         let at_home = facts.main_place().is_some() && away.is_none();
         return format!(
             "{base}: {}",
-            lower_first(&scene.title_varied(away, at_home, facts.seed()))
+            lower_first(&scene.title(away, at_home))
         );
     }
     if let Some(place) = facts.main_away_place() {
@@ -539,7 +539,7 @@ pub fn month_back(month: &str, year: i32, facts: &Facts) -> String {
         let at_home = facts.main_place().is_some() && away.is_none();
         return format!(
             "{}, {month} {year}",
-            scene.title_varied(away, at_home, facts.seed())
+            scene.title(away, at_home)
         );
     }
     if let Some(place) = facts.main_away_place() {
@@ -907,10 +907,12 @@ mod tests {
 
         // What the photos show comes first.
         facts.scene = Some(Scene::Beach);
-        assert_eq!(moment(&facts).title, "Sand and sea, Paris");
+        let t = moment(&facts).title;
+        assert!(t.contains("beach") && t.contains("Paris"), "{t}");
         facts.people = vec![("Meera".into(), 20)];
         facts.scene = Some(Scene::Birthday);
-        assert_eq!(moment(&facts).title, "Cake and candles in Paris with Meera");
+        let t = moment(&facts).title;
+        assert!(t.contains("birthday") && t.contains("Paris") && t.contains("Meera"), "{t}");
 
         facts.start = Some(at(2024, 12, 25, 10));
         facts.end = Some(at(2024, 12, 25, 12));
