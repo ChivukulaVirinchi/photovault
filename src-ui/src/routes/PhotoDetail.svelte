@@ -140,6 +140,10 @@
   const effectivePrevId = $derived(prevId ?? timelineNeighbors?.prev_id ?? null);
   const effectiveNextId = $derived(nextId ?? timelineNeighbors?.next_id ?? null);
   const position = $derived(navAnchorId != null ? browseContext.position(navAnchorId) : null);
+  // Near the end of what's loaded, fetch the next page so next keeps going.
+  $effect(() => {
+    if (navAnchorId != null) void browseContext.ensureAfter(navAnchorId);
+  });
 
   /// EXIF orientation → degrees of CSS rotation.
   /// Mirror variants (2/4/5/7) aren't auto-flipped for v1; their rotation

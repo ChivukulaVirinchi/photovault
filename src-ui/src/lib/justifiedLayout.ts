@@ -114,3 +114,81 @@ export function centerX(widths: readonly number[], gap: number, index: number): 
   for (let i = 0; i < index; i++) left += widths[i] + gap;
   return left + (widths[index] ?? 0) / 2;
 }
+
+const MIN_GROUP_PX = 130;
+
+export interface Group<T> {
+  label: string;
+  items: T[];
+}
+
+/// A line of small groups side by side ("Mon 27 · Fri 17"), each under its
+/// own label, at the target height and not stretched.
+export interface SharedLine<T> {
+  kind: "shared";
+  groups: { label: string; start: number; x: number }[];
+  items: T[];
+  widths: number[];
+  height: number;
+}
+
+/// A group too wide to share a line: its label, then its justified rows.
+export interface OwnRows<T> {
+  kind: "own";
+  label: string;
+  rows: JustifiedRow<T>[];
+}
+
+/// Lay out labelled groups the way Google Photos lays out days: a group
+/// that fits in part of a line shares the line with its neighbours instead
+/// of leaving the rest of the width empty; bigger groups get their own
+/// justified rows. `groupGap` separates groups on a shared line.
+export function packGroups<T extends Sized>(
+  groups: readonly Group<T>[],
+  containerWidth: number,
+  targetHeight: number,
+  gap: number,
+  groupGap: number,
+): Array<SharedLine<T> | OwnRows<T>> {
+  const out: Array<SharedLine<T> | OwnRows<T>> = [];
+  if (containerWidth <= 0 || targetHeight <= 0) return out;
+  let line: { group: Group<T>; widths: number[]; width: number }[] = [];
+  let lineWidth = 0;
+  const flush = () => {
+    if (line.length === 1) {
+      const { group } = line[0];
+      out.push({ kind: "own", label: group.label, rows: justifyRows(group.items, containerWidth, targetHeight, gap) });
+    } else if (line.length > 1) {
+      const shared: SharedLine<T> = { kind: "shared", groups: [], items: [], widths: [], height: Math.round(targetHeight) };
+      let x = 0;
+      for (const { group, widths, width } of line) {
+        shared.groups.push({ label: group.label, start: shared.items.length, x });
+        shared.items.push(...group.items);
+        shared.widths.push(...widths);
+        x += width + groupGap;
+      }
+      out.push(shared);
+    }
+    line = [];
+    lineWidth = 0;
+  };
+  for (const group of groups) {
+    if (group.items.length === 0) continue;
+    const widths = group.items.map((item) => Math.max(1, Math.round(displayAspect(item) * targetHeight)));
+    // At least as wide as a short label ("Wed, Jul 29, 2025"), so labels
+    // of neighbouring groups never run into each other.
+    const width = Math.max(MIN_GROUP_PX, widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1));
+    // Wider than most of a line: it fills its own rows better on its own.
+    if (width > containerWidth * 0.66) {
+      flush();
+      out.push({ kind: "own", label: group.label, rows: justifyRows(group.items, containerWidth, targetHeight, gap) });
+      continue;
+    }
+    const added = (line.length > 0 ? groupGap : 0) + width;
+    if (lineWidth + added > containerWidth) flush();
+    lineWidth += (line.length > 0 ? groupGap : 0) + width;
+    line.push({ group, widths, width });
+  }
+  flush();
+  return out;
+}

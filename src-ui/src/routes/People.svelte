@@ -54,6 +54,7 @@
   let pendingPhotos = $state(0);
   let unconfirmedTotal = $state(0);
   /// How many faces needed checking when the user last said "Not now".
+  let asking = $state(false);
   let verifyDismissedAt = $state<number | null>(null);
   /// The banner returns only once clearly more faces need checking.
   const showVerify = $derived(
@@ -436,8 +437,11 @@
     </div>
   {:else}
     {#if !running}
-      <PeopleQuestionCard />
-      <SamePersonCard onchange={() => load(true)} />
+      <!-- One prompt at a time: a question first, then a pair to compare. -->
+      <PeopleQuestionCard bind:asking />
+      {#if !asking}
+        <SamePersonCard onchange={() => load(true)} />
+      {/if}
     {/if}
     {#if yours.length > 0}
       <div class="grid">

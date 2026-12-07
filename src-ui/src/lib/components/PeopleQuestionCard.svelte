@@ -1,17 +1,21 @@
 <script lang="ts">
   // One question about the user's people at a time, only when the photos
   // make a strong case, and never asked twice: who the user is, a birthday,
-  // or whether someone often front and centre is one of theirs. Every
+  // whether someone often front and centre is one of theirs, or whether
+  // people given the same name are one person. Every
   // answer, including "Not sure", settles it.
   import { onMount } from "svelte";
-  import { people, type PeopleQuestionDto } from "../api/all";
+  import { people, type MergeUndo, type PeopleQuestionDto } from "../api/all";
   import { commandErrorMessage } from "../api";
   import { events } from "../api/events";
   import { toasts } from "../stores/toast.svelte";
   import { libraryStore } from "../stores/library.svelte";
   import { thumbUrl } from "../thumbnail";
 
+  /// Whether a question is showing, so other prompts can wait their turn.
+  let { asking = $bindable(false) }: { asking?: boolean } = $props();
   let question = $state<PeopleQuestionDto | null>(null);
+  $effect(() => { asking = question != null; });
   let busy = $state(false);
   let naming = $state(false);
   let name = $state("");
@@ -73,6 +77,28 @@
     }
   }
 
+  /// Everyone named alike becomes the one with the most photos; one undo
+  /// splits them all again.
+  async function merge(q: Extract<PeopleQuestionDto, { kind: "same_name" }>) {
+    if (busy) return;
+    busy = true;
+    const undos: MergeUndo[] = [];
+    try {
+      for (const other of q.others) {
+        const result = await people.merge(other.id, q.person.id);
+        undos.push(result.undo);
+      }
+      toasts.undoable(`${q.others.length + 1} became one: ${q.person.name}.`, async () => {
+        for (const undo of undos.reverse()) await people.unmerge(undo);
+      });
+      await load();
+    } catch (e) {
+      toasts.error(commandErrorMessage(e));
+    } finally {
+      busy = false;
+    }
+  }
+
   function src(path: string): string {
     return thumbUrl(libraryStore.driveRoot, path) ?? "";
   }
@@ -105,6 +131,14 @@
           <div class="actions">
             <button class="primary" onclick={() => answer(q, "yes")} disabled={busy}>Yes, that's me</button>
             <button class="ghost" onclick={() => answer(q, "no")} disabled={busy}>No</button>
+          </div>
+        {:else if q.kind === "same_name"}
+          {@const you = who(q).toLowerCase() === "you"}
+          <h3>Are these all {you ? "you" : who(q)}?</h3>
+          <p>{you ? "You're" : `${who(q)} is`} in {q.others.length + 1} groups of faces: {q.person.photo_count}{#each q.others as o (o.id)}, {o.photo_count}{/each} photos. If they're one person, Smriti keeps them together.</p>
+          <div class="actions">
+            <button class="primary" onclick={() => merge(q)} disabled={busy}>Yes, one person</button>
+            <button class="ghost" onclick={() => answer(q, "no")} disabled={busy}>No, different people</button>
           </div>
         {:else if q.kind === "birthday"}
           <h3>Is {day(q.month_day)} {who(q)}'s birthday?</h3>

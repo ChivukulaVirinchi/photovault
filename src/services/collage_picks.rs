@@ -11,7 +11,7 @@ use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, params_from_iter, Connection, Result as SqliteResult};
 
 use crate::db::album_suggestion_repo::AlbumSuggestionRepo;
-use crate::services::memories::{MemoryCard, MemoryKind};
+use crate::services::memories::MemoryKind;
 use crate::services::{quality, story};
 
 /// The largest collage the auto picker builds. Busier frames stop reading
@@ -523,33 +523,20 @@ pub struct CollageSuggestion {
     pub photo_ids: Vec<i64>,
 }
 
-/// Collages for today, built from today's memories, pending trip and event
-/// suggestions, the user's albums and favourites. The same library gives the
+/// Collages for today, built from pending trip and event suggestions, the
+/// user's albums and favourites. Not from memories: they're the cards right
+/// below, and a collage of one repeated its title and photos on the page. The same library gives the
 /// same suggestions all day; rotating sources change from one day to the
 /// next. A photo is used by one suggestion at most.
 pub fn suggestions_for_today(
     conn: &Connection,
     today: NaiveDate,
-    memories: &[MemoryCard],
 ) -> SqliteResult<Vec<CollageSuggestion>> {
     let dismissed = dismissed_keys(conn)?;
     let day = today.ordinal0() as usize + today.year() as usize * 366;
 
     // Candidate sources in order of preference; the pools rotate by day.
-    // Today's memories sit right below these suggestions, so they come
-    // last: a collage of the first memory repeated its title and photos
-    // on the same page.
     let mut sources: Vec<(SuggestionSource, String, Vec<i64>)> = Vec::new();
-    let memory_sources = memories.iter().map(|card| {
-        (
-            SuggestionSource::Memory {
-                id: card.id.clone(),
-                kind: card.kind,
-            },
-            card.title.clone(),
-            card.photo_ids.clone(),
-        )
-    });
     for suggestion in rotate(AlbumSuggestionRepo::new(conn).get_pending()?, day) {
         let ids = suggestion.photo_ids();
         sources.push((
@@ -574,7 +561,6 @@ pub fn suggestions_for_today(
         "Your favourites".into(),
         favourite_ids(conn)?,
     ));
-    sources.extend(memory_sources);
 
     let mut out = Vec::new();
     let mut used: HashSet<i64> = HashSet::new();
@@ -688,7 +674,6 @@ pub fn favourite_ids(conn: &Connection) -> SqliteResult<Vec<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::memories::MemoryKind;
 
     fn fresh_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -869,20 +854,6 @@ mod tests {
         assert_eq!(thin_evenly(&[1, 2], 5), vec![1, 2]);
     }
 
-    fn memory(id: &str, ids: Vec<i64>) -> MemoryCard {
-        MemoryCard {
-            id: id.into(),
-            kind: MemoryKind::OnThisDay,
-            title: format!("Memory {id}"),
-            hero_photo_id: ids[0],
-            hero_thumbnail_path: None,
-            photo_count: ids.len(),
-            photo_ids: ids,
-            hide_key: format!("day:{id}"),
-            hero_focus: None,
-        }
-    }
-
     #[test]
     fn suggestions_vary_sources_never_share_photos_and_respect_dismissals() {
         let conn = fresh_db();
@@ -895,15 +866,13 @@ mod tests {
                SELECT 1, id FROM photos WHERE id BETWEEN 11 AND 20;",
         )
         .unwrap();
+        conn.execute_batch("UPDATE photos SET is_favorite = TRUE WHERE id BETWEEN 15 AND 30;")
+            .unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
-        let memories = vec![
-            memory("a", (1..=10).collect()),
-            memory("b", (1..=25).collect()),
-        ];
 
-        let suggestions = suggestions_for_today(&conn, today, &memories).unwrap();
+        let suggestions = suggestions_for_today(&conn, today).unwrap();
         let keys: Vec<String> = suggestions.iter().map(|s| s.source.key()).collect();
-        assert_eq!(keys, vec!["album:1", "memory:a", "memory:b"]);
+        assert_eq!(keys, vec!["album:1", "favourites"]);
         let mut all: Vec<i64> = suggestions
             .iter()
             .flat_map(|s| s.photo_ids.clone())
@@ -914,7 +883,7 @@ mod tests {
         assert_eq!(all.len(), total, "a photo was used twice");
 
         // Same day, same library: same suggestions.
-        let again = suggestions_for_today(&conn, today, &memories).unwrap();
+        let again = suggestions_for_today(&conn, today).unwrap();
         assert_eq!(
             again
                 .iter()
@@ -928,7 +897,7 @@ mod tests {
 
         dismiss(&conn, "album:1").unwrap();
         dismiss(&conn, "album:1").unwrap();
-        let after = suggestions_for_today(&conn, today, &memories).unwrap();
+        let after = suggestions_for_today(&conn, today).unwrap();
         assert!(after.iter().all(|s| s.source.key() != "album:1"));
     }
 
@@ -946,8 +915,8 @@ mod tests {
         )
         .unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
-        let suggestions =
-            suggestions_for_today(&conn, today, &[memory("a", vec![1, 2, 3, 4])]).unwrap();
+        conn.execute_batch("UPDATE photos SET is_favorite = TRUE;").unwrap();
+        let suggestions = suggestions_for_today(&conn, today).unwrap();
         assert_eq!(suggestions.len(), 1);
         assert!(!suggestions[0].photo_ids.contains(&2));
         // Asking for a collage directly still uses everyone.

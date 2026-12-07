@@ -51,7 +51,7 @@
   import { slideshow } from "../lib/stores/slideshow.svelte";
   import SurpriseButton from "../lib/components/SurpriseButton.svelte";
   import { inInactivePanel } from "../lib/inactivePanel";
-  import { centerX, estimatedPerRow, indexAtX, justifyRows } from "../lib/justifiedLayout";
+  import { centerX, estimatedPerRow, indexAtX, justifyRows, packGroups } from "../lib/justifiedLayout";
 
   interface Props { revealId?: number | null }
   let { revealId = null }: Props = $props();
@@ -341,6 +341,7 @@
     items = next;
     browseContext.set("timeline", items.map((p) => p.id));
     if (total !== null) total += snapshot.length;
+    pageBrowse();
     saveTimelineCache();
   }
 
@@ -407,6 +408,15 @@
   const JUSTIFIED_HEIGHT_SCALE = 1.3;
   const justifiedTargetH = $derived(Math.round(TILE_PX[zoom] * JUSTIFIED_HEIGHT_SCALE));
 
+  /// Let the photo view page on past what's loaded here.
+  function pageBrowse() {
+    if (browseContext.source !== "timeline") return;
+    browseContext.page(total ?? null, nextCursor, hasMore, async (cursor) => {
+      const page = await photos.list({ cursor, limit: PAGE_LIMIT });
+      return { ids: page.items.map((p) => p.id), next: page.next_cursor, hasMore: page.has_more };
+    });
+  }
+
   async function loadMore(): Promise<boolean> {
     if (!mounted || loading || !hasMore) return false;
     const seq = pageSeq;
@@ -427,6 +437,7 @@
       nextCursor = page.next_cursor;
       hasMore = page.has_more;
       if (page.total !== null) total = page.total;
+      pageBrowse();
       const excess = items.length - PAGE_LIMIT * RETAINED_PAGE_LIMIT;
       const anchorIndex = anchorId == null ? -1 : items.findIndex(photo => photo.id === anchorId);
       if (excess > 0 && anchorIndex >= excess) {
@@ -434,6 +445,7 @@
         windowStartIndex += excess;
         focusedIdx = Math.max(-1, focusedIdx - excess);
         browseContext.set("timeline", items.map(photo => photo.id));
+        pageBrowse();
         await tick();
         if (!mounted || seq !== pageSeq) return false;
         const newRowIndex = rowIndexForPhoto(anchorId!);
@@ -491,6 +503,7 @@
       nextCursor = page.next_cursor;
       hasMore = page.has_more;
       if (page.total !== null) total = page.total;
+      pageBrowse();
       saveTimelineCache();
     } catch (e: unknown) {
       if (mounted && seq === pageSeq) error = commandErrorMessage(e);
@@ -538,6 +551,12 @@
       case "year":  return `${d.getFullYear()}`;
     }
   }
+  function shortDayLabel(iso: string | null): string {
+    if (!iso) return "Without date";
+    const d = new Date(iso);
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return d.toLocaleString("en", { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  }
   function bucketLabel(iso: string | null, lvl: ZoomLevel): string {
     if (!iso) return "Without date";
     const d = new Date(iso);
@@ -559,7 +578,13 @@
         firstIso: string | null;
         /// Per-photo widths in justified mode; absent for the square grid.
         widths?: number[];
+        /// Small days sharing this line: each one's label, where it sits,
+        /// and the index of its first photo. The labels sit above the photos.
+        days?: { label: string; x: number; start: number }[];
       };
+
+  /// Space between days sharing a line.
+  const DAY_GAP_PX = 20;
 
   function estimatedHeightForPhotoCount(count: number): number {
     if (count <= 0 || cols <= 0) return 0;
@@ -617,6 +642,42 @@
       }
       bucket = [];
     };
+    if (justify && zoom === "day") {
+      // Days pack side by side when small, as in Google Photos.
+      // A day sharing a line is labelled short ("Wed, Jul 29"); one with
+      // its own rows keeps the full date.
+      const groups: { label: string; long: string; firstIso: string | null; items: PhotoSummaryDto[] }[] = [];
+      for (const p of items) {
+        const k = bucketKey(p.date_taken, zoom);
+        if (k !== lastKey) {
+          groups.push({ label: shortDayLabel(p.date_taken), long: bucketLabel(p.date_taken, zoom), firstIso: p.date_taken, items: [] });
+          lastKey = k;
+        }
+        groups[groups.length - 1].items.push(p);
+      }
+      const firstIso = new Map(groups.map((g) => [g.items[0], g.firstIso]));
+      const longLabel = new Map(groups.map((g) => [g.items[0], g.long]));
+      for (const line of packGroups(groups, width, targetH, gap, DAY_GAP_PX)) {
+        if (line.kind === "own") {
+          const iso = line.rows[0] ? firstIso.get(line.rows[0].items[0]) ?? null : null;
+          const label = line.rows[0] ? longLabel.get(line.rows[0].items[0]) ?? line.label : line.label;
+          if (LH > 0) out.push({ kind: "label", height: LH, label, firstIso: iso });
+          for (const packed of line.rows) {
+            out.push({ kind: "photos", height: packed.height + gap, photos: packed.items, firstIso: iso, widths: packed.widths });
+          }
+        } else {
+          out.push({
+            kind: "photos",
+            height: LH + line.height + gap,
+            photos: line.items,
+            firstIso: firstIso.get(line.items[0]) ?? null,
+            widths: line.widths,
+            days: line.groups.map((g) => ({ label: g.label, x: g.x, start: g.start })),
+          });
+        }
+      }
+      return out;
+    }
     for (const p of items) {
       const k = bucketKey(p.date_taken, zoom);
       if (k !== lastKey) {
@@ -684,6 +745,7 @@
       nextCursor = page.next_cursor;
       hasMore = page.has_more;
       if (page.total !== null) total = page.total;
+      pageBrowse();
       saveTimelineCache();
       if (opts.scrollToTopSpacer !== false) {
         requestAnimationFrame(() => {
@@ -946,6 +1008,7 @@
     if (!handled) {
       rememberTimelineReturnAnchor(photo.id);
       browseContext.set("timeline", ids);
+      pageBrowse();
     }
   }
 
@@ -1611,17 +1674,25 @@
           {#if row.kind === "label"}
             <span class="day-label">{row.label}</span>
           {:else if row.kind === "photos"}
+            {#if row.days}
+              {#each row.days as day (day.start)}
+                <span class="day-label shared-day" style="left: {day.x}px; height: {LABEL_PX[zoom]}px">{day.label}</span>
+              {/each}
+            {/if}
+            {@const dayStarts = new Set(row.days?.slice(1).map((d) => d.start) ?? [])}
             <div
               class="photos"
               class:justified={row.widths != null}
               style={row.widths
-                ? `gap: ${GAP_PX[zoom]}px; height: ${row.height - GAP_PX[zoom]}px;`
+                ? `gap: ${GAP_PX[zoom]}px; height: ${row.height - GAP_PX[zoom] - (row.days ? LABEL_PX[zoom] : 0)}px;${row.days ? ` margin-top: ${LABEL_PX[zoom]}px;` : ""}`
                 : `grid-template-columns: repeat(${cols}, 1fr); gap: ${GAP_PX[zoom]}px;`}
             >
               {#each row.photos as photo, k (photo.id)}
                 <a
                   class="cell"
-                  style={row.widths ? `width: ${row.widths[k]}px` : undefined}
+                  style={row.widths
+                    ? `width: ${row.widths[k]}px;${dayStarts.has(k) ? ` margin-left: ${DAY_GAP_PX - GAP_PX[zoom]}px;` : ""}`
+                    : undefined}
                   class:selected={selection.has(photo.id)}
                   class:focused={focusedIdx >= 0 && items[focusedIdx]?.id === photo.id}
                   href="#/photo?id={photo.id}"
@@ -1831,6 +1902,15 @@
   .scroll.zoom-out .row {
     transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1),
                 height 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+  /* A day sharing its line with others: its label above its own photos. */
+  .shared-day {
+    position: absolute;
+    top: 0;
+    display: flex;
+    align-items: flex-end;
+    padding-bottom: var(--s-1);
+    white-space: nowrap;
   }
   .row-label {
     display: flex;

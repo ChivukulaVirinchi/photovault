@@ -34,7 +34,8 @@ const changesPeople = async <T>(request: Promise<T>): Promise<T> => {
 export type PeopleQuestionDto =
   | { kind: "you"; person: PersonDto; faces: string[] }
   | { kind: "birthday"; person: PersonDto; faces: string[]; month_day: string; years: number }
-  | { kind: "know"; person: PersonDto; faces: string[]; days: number };
+  | { kind: "know"; person: PersonDto; faces: string[]; days: number }
+  | { kind: "same_name"; person: PersonDto; others: PersonDto[]; faces: string[] };
 
 /** What `people.unmerge` needs to undo a merge. */
 export interface MergeUndo {

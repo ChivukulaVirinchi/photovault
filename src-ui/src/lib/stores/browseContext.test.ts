@@ -54,3 +54,29 @@ describe("browseContext", () => {
     expect(browseContext.source).toBeNull();
   });
 });
+
+describe("paging past what was loaded", () => {
+  it("fetches the next page near the edge and counts the whole source", async () => {
+    browseContext.set("timeline", [1, 2, 3]);
+    const pages: Record<string, { ids: number[]; next: string | null; hasMore: boolean }> = {
+      a: { ids: [4, 5], next: "b", hasMore: true },
+      b: { ids: [6], next: null, hasMore: false },
+    };
+    browseContext.page(6, "a", true, async (cursor) => pages[cursor!]);
+    expect(browseContext.position(1)).toEqual({ index: 1, total: 6 });
+    await browseContext.ensureAfter(3, 1);
+    expect(browseContext.next(3)).toBe(4);
+    await browseContext.ensureAfter(5, 1);
+    expect(browseContext.ids).toEqual([1, 2, 3, 4, 5, 6]);
+    await browseContext.ensureAfter(6, 1); // nothing more
+    expect(browseContext.ids.length).toBe(6);
+  });
+
+  it("forgets the paging when another source takes over", async () => {
+    browseContext.set("timeline", [1]);
+    browseContext.page(10, "a", true, async () => ({ ids: [2], next: null, hasMore: false }));
+    browseContext.set("album", [7, 8]);
+    await browseContext.ensureAfter(8, 1);
+    expect(browseContext.ids).toEqual([7, 8]);
+  });
+});

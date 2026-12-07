@@ -72,7 +72,7 @@
   function parseHash() {
     const raw = window.location.hash.slice(1);
     const [path, q] = raw.split("?");
-    const nextPath = path || "/timeline";
+    const nextPath = !path || path === "/" ? "/timeline" : path;
     const nextRouteKey = `${nextPath}?${q ?? ""}`;
     if (lastRouteKey !== null && nextRouteKey !== lastRouteKey) {
       selection.clear();

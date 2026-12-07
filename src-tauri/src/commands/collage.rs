@@ -148,13 +148,7 @@ pub async fn collage_suggestions(
     let (mut suggestions, inputs) = blocking(move || {
         let conn = smriti::db::open_secondary(&db_path)?;
         let today = chrono::Local::now().date_naive();
-        let memories = if smriti::services::memories::library_is_old_enough(&conn, today) {
-            smriti::services::memories::generate_for_today_cached(&conn, today)
-                .map_err(|s| CommandError::internal(format!("memories: {s}")))?
-        } else {
-            Vec::new()
-        };
-        let picked = collage_picks::suggestions_for_today(&conn, today, &memories)?;
+        let picked = collage_picks::suggestions_for_today(&conn, today)?;
 
         let all_ids: Vec<i64> = picked
             .iter()

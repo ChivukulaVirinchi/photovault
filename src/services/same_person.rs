@@ -23,6 +23,9 @@ use crate::db::face_repo::FaceRepo;
 /// different people at 0.40 and below.
 pub const ASK_FROM: f32 = 0.42;
 
+/// A person seen in one photo is asked about only from this score.
+const LONE_FACE_FROM: f32 = 0.50;
+
 /// Cheap first cut on the average faces, before scoring a pair properly.
 const CENTROID_FLOOR: f32 = 0.25;
 
@@ -105,7 +108,9 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
                 continue;
             }
             let score = mean_similarity(&pa.gallery, &pb.gallery);
-            if score >= ASK_FROM {
+            // One face is weak evidence: ask about it only when it's close.
+            let lone = pa.faces.min(pb.faces) < 2;
+            if score >= ASK_FROM && (!lone || score >= LONE_FACE_FROM) {
                 // Ask first where one answer settles the most: two sizeable
                 // pieces of a person before a lone face, closer pairs first
                 // among similar sizes.

@@ -960,6 +960,62 @@ pub enum PeopleQuestionDto {
         faces: Vec<String>,
         days: i64,
     },
+    /// "Are these all Amma?" for people given the same name: `person` has
+    /// the most photos, `others` would merge into them. One face each.
+    SameName {
+        person: PersonDto,
+        others: Vec<PersonDto>,
+        faces: Vec<String>,
+    },
+}
+
+/// People given the same name (the user named each "Amma" without merging):
+/// the group with the most photos not asked about yet, largest first (the
+/// one marked as the user first in theirs).
+fn same_name_group(conn: &rusqlite::Connection) -> CommandResult<Option<Vec<i64>>> {
+    use smriti::services::circle;
+    let mut stmt = conn.prepare(
+        // The person marked as the user counts as named "you", and leads.
+        "SELECT c.id,
+                CASE WHEN COALESCE(m.is_you, 0) = 1 THEN 'you' ELSE LOWER(TRIM(c.name)) END,
+                COUNT(DISTINCT f.photo_id) AS n
+           FROM face_clusters c JOIN faces f ON f.cluster_id = c.id
+           LEFT JOIN person_marks m ON m.cluster_id = c.id
+          WHERE (TRIM(COALESCE(c.name, '')) != '' OR COALESCE(m.is_you, 0) = 1)
+            AND COALESCE(m.set_aside, 0) = 0
+          GROUP BY c.id ORDER BY MAX(COALESCE(m.is_you, 0)) DESC, n DESC",
+    )?;
+    let rows: Vec<(i64, String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut groups: Vec<(i64, Vec<i64>)> = Vec::new();
+    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (id, name, n) in rows {
+        let at = *by_name.entry(name).or_insert_with(|| {
+            groups.push((0, Vec::new()));
+            groups.len() - 1
+        });
+        groups[at].0 += n;
+        groups[at].1.push(id);
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.0));
+    for (_, ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        let key = format!("same.{}", sorted.iter().map(i64::to_string).collect::<Vec<_>>().join("-"));
+        if circle::was_asked(conn, &key)? {
+            continue;
+        }
+        let keep = ids[0];
+        let mergeable: Vec<i64> = ids
+            .into_iter()
+            .filter(|&o| o == keep || !clusters_cannot_merge(conn, o, keep).unwrap_or(true))
+            .collect();
+        if mergeable.len() > 1 {
+            return Ok(Some(mergeable));
+        }
+    }
+    Ok(None)
 }
 
 /// The one question worth asking next, most useful first: who the user is
@@ -979,11 +1035,14 @@ pub async fn people_question(
         You(i64),
         Birthday(i64, String, usize),
         Know(i64, i64),
+        SameName(Vec<i64>),
     }
     let (ask, faces) = {
         let db = db.lock().await;
         let conn = &db.conn;
-        let ask = if let Some(id) = circle::you_candidate(conn)? {
+        let ask = if let Some(ids) = same_name_group(conn)? {
+            Some(Ask::SameName(ids))
+        } else if let Some(id) = circle::you_candidate(conn)? {
             Some(Ask::You(id))
         } else if let Some(g) = circle::birthday_candidates(conn)?.into_iter().next() {
             Some(Ask::Birthday(g.person_id, g.month_day, g.years))
@@ -1006,22 +1065,47 @@ pub async fn people_question(
         let Some(ask) = ask else {
             return Ok(None);
         };
-        let id = match &ask {
-            Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => *id,
+        let faces: Vec<String> = match &ask {
+            // One face from each, so the user can compare them.
+            Ask::SameName(ids) => ids
+                .iter()
+                .take(4)
+                .filter_map(|&i| same_person::sample_faces(conn, i, 1).ok()?.into_iter().next())
+                .map(|f| format!(".photovault/faces/{f}.jpg"))
+                .collect(),
+            Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => {
+                same_person::sample_faces(conn, *id, 4)?
+                    .into_iter()
+                    .map(|f| format!(".photovault/faces/{f}.jpg"))
+                    .collect()
+            }
         };
-        let faces: Vec<String> = same_person::sample_faces(conn, id, 4)?
-            .into_iter()
-            .map(|f| format!(".photovault/faces/{f}.jpg"))
-            .collect();
         (ask, faces)
     };
     let id = match &ask {
         Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => *id,
+        Ask::SameName(ids) => ids[0],
+    };
+    let others: Vec<PersonDto> = match &ask {
+        Ask::SameName(ids) => {
+            let mut out = Vec::new();
+            for &o in &ids[1..] {
+                if let Some(c) = load_clusters_with_thumbnail_paths(db.clone(), drive_root.clone(), Some(o))
+                    .await?
+                    .into_iter()
+                    .find(|c| c.id == o)
+                {
+                    out.push(PersonDto::from(c));
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
     };
     let Some(c) = load_clusters_with_thumbnail_paths(db, drive_root, Some(id))
         .await?
         .into_iter()
-        .next()
+        .find(|c| c.id == id)
     else {
         return Ok(None);
     };
@@ -1038,6 +1122,11 @@ pub async fn people_question(
             person,
             faces,
             days,
+        },
+        Ask::SameName(_) => PeopleQuestionDto::SameName {
+            person,
+            others,
+            faces,
         },
     }))
 }
@@ -1088,10 +1177,19 @@ pub async fn people_answer(
             }
             circle::mark_asked(conn, &format!("know.{id}"), &args.answer)?;
         }
+        // Merging is `people_merge`, one by one (each undoable); a "no"
+        // settles the question for this group.
+        "same_name" => {
+            if let Some(mut ids) = same_name_group(conn)?.filter(|ids| ids.contains(&id)) {
+                ids.sort_unstable();
+                let key = format!("same.{}", ids.iter().map(i64::to_string).collect::<Vec<_>>().join("-"));
+                circle::mark_asked(conn, &key, &args.answer)?;
+            }
+        }
         _ => {
             return Err(CommandError::Validation {
                 field: "kind".into(),
-                reason: "expected \"you\", \"birthday\" or \"know\"".into(),
+                reason: "expected \"you\", \"birthday\", \"know\" or \"same_name\"".into(),
             })
         }
     }

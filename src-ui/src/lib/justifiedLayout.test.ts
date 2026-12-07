@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { centerX, displayAspect, indexAtX, justifyRows } from "./justifiedLayout";
+import { centerX, displayAspect, indexAtX, justifyRows, packGroups } from "./justifiedLayout";
 
 const photo = (width: number | null, height: number | null, orientation = 1) => ({ width, height, orientation });
 
@@ -50,5 +50,38 @@ describe("keyboard geometry", () => {
     expect(indexAtX(widths, 4, 150)).toBe(1);
     expect(indexAtX(widths, 4, 1000)).toBe(2);
     expect(centerX(widths, 4, 1)).toBe(100 + 4 + 100);
+  });
+});
+
+describe("packGroups", () => {
+  const photo = (w = 400, h = 300) => ({ width: w, height: h, orientation: 1 });
+
+  it("puts small days side by side, each under its label", () => {
+    const groups = [
+      { label: "Mon", items: [photo()] },
+      { label: "Sun", items: [photo(), photo()] },
+      { label: "Sat", items: [photo()] },
+    ];
+    const out = packGroups(groups, 1000, 150, 4, 16);
+    expect(out).toHaveLength(1);
+    const line = out[0];
+    expect(line.kind).toBe("shared");
+    if (line.kind !== "shared") return;
+    expect(line.groups.map((g) => g.label)).toEqual(["Mon", "Sun", "Sat"]);
+    expect(line.groups.map((g) => g.start)).toEqual([0, 1, 3]);
+    expect(line.items).toHaveLength(4);
+    expect(line.groups[1].x).toBe(200 + 16);
+  });
+
+  it("gives a big day its own justified rows and wraps when a line is full", () => {
+    const big = { label: "Big", items: Array.from({ length: 10 }, () => photo()) };
+    const out = packGroups([{ label: "A", items: [photo()] }, big, { label: "B", items: [photo()] }], 1000, 150, 4, 16);
+    expect(out.map((l) => l.kind)).toEqual(["own", "own", "own"]);
+    const wide = Array.from({ length: 6 }, (_, i) => ({ label: `d${i}`, items: [photo(), photo()] }));
+    const lines = packGroups(wide, 1000, 150, 4, 16);
+    expect(lines.length).toBeGreaterThan(1);
+    for (const l of lines) {
+      if (l.kind === "shared") expect(l.widths.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1000);
+    }
   });
 });
