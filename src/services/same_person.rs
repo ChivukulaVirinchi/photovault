@@ -50,6 +50,10 @@ struct Person {
     faces: i64,
     gallery: Vec<Vec<f32>>,
     centroid: Vec<f32>,
+    /// Average of the gallery (not made unit length): the mean similarity
+    /// between two galleries is the dot product of their averages, one
+    /// comparison per pair instead of one per pair of faces.
+    mean: Vec<f32>,
 }
 
 /// Up to `limit` pairs worth asking about, those involving a named person
@@ -107,7 +111,7 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
             {
                 continue;
             }
-            let score = mean_similarity(&pa.gallery, &pb.gallery);
+            let score = dot(&pa.mean, &pb.mean);
             // One face is weak evidence: ask about it only when it's close.
             let lone = pa.faces.min(pb.faces) < 2;
             if score >= ASK_FROM && (!lone || score >= LONE_FACE_FROM) {
@@ -180,6 +184,7 @@ fn load_people(conn: &Connection, repo: &FaceRepo) -> SqliteResult<HashMap<i64, 
                     faces,
                     gallery: Vec::new(),
                     centroid: Vec::new(),
+                    mean: Vec::new(),
                 },
             );
         }
@@ -193,13 +198,8 @@ fn load_people(conn: &Connection, repo: &FaceRepo) -> SqliteResult<HashMap<i64, 
     }
     people.retain(|_, p| !p.gallery.is_empty());
     for person in people.values_mut() {
-        let mut sum = vec![0.0f32; person.gallery[0].len()];
-        for v in &person.gallery {
-            for (s, x) in sum.iter_mut().zip(v) {
-                *s += x;
-            }
-        }
-        person.centroid = unit(sum);
+        person.mean = average(&person.gallery);
+        person.centroid = unit(person.mean.clone());
     }
     Ok(people)
 }
@@ -244,6 +244,22 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// The element-wise average of `vectors` (all the same length, at least one).
+fn average(vectors: &[Vec<f32>]) -> Vec<f32> {
+    let mut sum = vec![0.0f32; vectors[0].len()];
+    for v in vectors {
+        for (s, x) in sum.iter_mut().zip(v) {
+            *s += x;
+        }
+    }
+    let n = vectors.len() as f32;
+    sum.iter_mut().for_each(|s| *s /= n);
+    sum
+}
+
+/// Mean similarity over every pair of faces, the slow way: what
+/// `dot(average(a), average(b))` must equal.
+#[cfg(test)]
 fn mean_similarity(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
     let mut sum = 0.0f32;
     let mut n = 0usize;
@@ -271,6 +287,7 @@ mod tests {
         // Pair scores: 1.0, 0.6, 0.0, 0.8 -> 0.6 on average.
         assert!((mean_similarity(&a, &b) - 0.6).abs() < 1e-6);
         assert_eq!(mean_similarity(&[], &b), 0.0);
+        assert!((dot(&average(&a), &average(&b)) - 0.6).abs() < 1e-6);
     }
 
     #[test]

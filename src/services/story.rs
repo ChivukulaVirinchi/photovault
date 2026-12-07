@@ -457,6 +457,10 @@ pub fn gathering(facts: &Facts) -> Story {
         return moment(facts);
     }
     let named = facts.regulars(0.2, 2);
+    // One face isn't a get-together ("One people, two days"): say the day.
+    if named.is_empty() && facts.faces < 2 {
+        return moment(facts);
+    }
     let others = facts.faces.saturating_sub(named.len());
     let one_day = if end.date() == start.date() {
         format!("one {}", weekday(start.weekday()))
@@ -960,6 +964,9 @@ mod tests {
             ..facts
         };
         assert_eq!(gathering(&named).title, "Meera, Dev and three others");
+        let alone = Facts { faces: 1, ..Facts::default() };
+        let alone = Facts { start: Some(at(2024, 6, 8, 11)), end: Some(at(2024, 6, 9, 16)), ..alone };
+        assert!(!gathering(&alone).title.contains("people"), "{}", gathering(&alone).title);
     }
 
     #[test]

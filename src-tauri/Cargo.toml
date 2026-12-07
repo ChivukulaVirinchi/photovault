@@ -82,6 +82,8 @@ windows-collections = "0.2"
 # by Tauri command handlers. See tests/dto_snapshots.rs.
 # Reviewers update snapshots with `cargo insta review`.
 insta = { version = "1", features = ["json"] }
+# Mock runtime, so command tests call the real People commands.
+tauri = { version = "2", features = ["protocol-asset", "test"] }
 
 [features]
 default = ["custom-protocol", "raw"]

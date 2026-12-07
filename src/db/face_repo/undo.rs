@@ -122,7 +122,37 @@ impl<'a> FaceRepo<'a> {
     /// Put a face back as it was in `snapshot`. The caller checks first that
     /// nothing else has changed the face since the decision.
     pub fn restore_face(&self, snapshot: &FaceSnapshot) -> SqliteResult<()> {
+        self.restore_faces(&[snapshot])
+    }
+
+    /// [`Self::restore_face`] for several faces at once (one decision that
+    /// moved a face and its lookalikes): one transaction, and each person's
+    /// count and gallery rebuilt once rather than once per face.
+    pub fn restore_faces(&self, snapshots: &[&FaceSnapshot]) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
+        let mut touched: BTreeSet<i64> = BTreeSet::new();
+        for snapshot in snapshots {
+            Self::restore_tx(&tx, snapshot, &mut touched)?;
+        }
+        for cluster in touched {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM face_clusters WHERE id = ?1)",
+                params![cluster],
+                |row| row.get(0),
+            )?;
+            if exists {
+                Self::refresh_cluster_stats_tx(&tx, cluster)?;
+                Self::refresh_gallery_tx(&tx, cluster)?;
+            }
+        }
+        tx.commit()
+    }
+
+    fn restore_tx(
+        tx: &rusqlite::Transaction<'_>,
+        snapshot: &FaceSnapshot,
+        touched: &mut BTreeSet<i64>,
+    ) -> SqliteResult<()> {
         let face = snapshot.face_id;
         let exists = |cluster: i64| -> SqliteResult<bool> {
             tx.query_row(
@@ -134,7 +164,7 @@ impl<'a> FaceRepo<'a> {
 
         // Every person the face belongs to, or is in the gallery of, now or
         // before: their counts and galleries are rebuilt at the end.
-        let mut touched: BTreeSet<i64> = snapshot.gallery.iter().map(|g| g.cluster_id).collect();
+        touched.extend(snapshot.gallery.iter().map(|g| g.cluster_id));
         touched.extend(snapshot.cluster_id);
         let now: Option<i64> = tx.query_row(
             "SELECT cluster_id FROM faces WHERE id = ?1",
@@ -227,12 +257,6 @@ impl<'a> FaceRepo<'a> {
             )?;
         }
 
-        for cluster in touched {
-            if exists(cluster)? {
-                Self::refresh_cluster_stats_tx(&tx, cluster)?;
-                Self::refresh_gallery_tx(&tx, cluster)?;
-            }
-        }
-        tx.commit()
+        Ok(())
     }
 }

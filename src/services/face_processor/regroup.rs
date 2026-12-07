@@ -113,20 +113,34 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
-    let mut stmt = conn.prepare(
-        "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
-                f.bbox_width * MAX(COALESCE(p.width, 0), COALESCE(p.height, 0)),
-                COALESCE(c.is_user_named, 0) = 1 OR c.name IS NOT NULL
+/// A person (`c`) the user has vouched for: named, merged by hand, kept out
+/// of memories, marked as them, set aside, given a birthday, or with a face
+/// they confirmed. Their faces all stay with them when faces are regrouped:
+/// otherwise a person whose one confirmed face sat a little apart from the
+/// rest lost the rest to a new, unnamed person, and every mark stayed behind
+/// on the one face.
+const VOUCHED: &str = "(COALESCE(c.is_user_named, 0) = 1 OR c.name IS NOT NULL
                   OR COALESCE(c.user_kept, 0) = 1
                   OR EXISTS (SELECT 1 FROM memory_blocks mb
                               WHERE mb.kind = 'person' AND mb.target_key = CAST(c.id AS TEXT))
+                  OR EXISTS (SELECT 1 FROM person_marks pm
+                              WHERE pm.cluster_id = c.id
+                                AND (pm.is_you = 1 OR pm.set_aside = 1 OR pm.birthday IS NOT NULL))
+                  OR EXISTS (SELECT 1 FROM faces cf
+                              WHERE cf.cluster_id = c.id AND cf.user_confirmed = 1))";
+
+fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
+    let sql = format!(
+        "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
+                f.bbox_width * MAX(COALESCE(p.width, 0), COALESCE(p.height, 0)),
+                {VOUCHED}
            FROM faces f
            JOIN photos p ON p.id = f.photo_id
            LEFT JOIN face_clusters c ON c.id = f.cluster_id
           WHERE COALESCE(f.user_confirmed, 0) >= 0
-          ORDER BY f.id",
-    )?;
+          ORDER BY f.id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         let bytes: Vec<u8> = r.get(4)?;
         let cluster: Option<i64> = r.get(2)?;
@@ -208,9 +222,44 @@ fn neighbour_pairs(faces: &[Face], nodes: &[usize], floor: f32) -> HashMap<(usiz
 }
 
 /// Regroup the library. Returns how many groups of two or more there are now.
+/// What [`regroup`] returns when the user changed people while it was
+/// working: nothing was written, and it should simply run again.
+pub const CHANGED_WHILE_GROUPING: &str = "People changed while grouping; nothing written";
+
+/// Everything grouping reads that the user can change: where every face is,
+/// which are confirmed or taken out, the people, and what was said about
+/// them. Equal before and after means nothing changed in between.
+fn fingerprint(conn: &Connection) -> rusqlite::Result<(i64, i64, i64, i64, i64, i64, i64)> {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM faces),
+                (SELECT COALESCE(SUM(f.id * (COALESCE(f.cluster_id, 0) + 1) * (COALESCE(f.user_confirmed, 0) + 3)), 0) FROM faces f),
+                (SELECT COUNT(*) FROM face_clusters),
+                (SELECT COALESCE(SUM(id * (COALESCE(user_kept, 0) + 1) * (CASE WHEN name IS NULL THEN 1 ELSE 2 END)), 0) FROM face_clusters),
+                (SELECT COUNT(*) FROM cluster_cannot_merge),
+                (SELECT COUNT(*) FROM face_negatives),
+                (SELECT COALESCE(SUM(cluster_id * (is_you + 2 * set_aside + 1)), 0) FROM person_marks)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+    )
+}
+
 pub fn regroup(conn: &Connection, clustering_threshold: f32) -> Result<usize, String> {
+    regroup_with(conn, clustering_threshold, |_| {})
+}
+
+/// [`regroup`], with `meanwhile` run between working out the groups and
+/// writing them: where tests make the user's changes that race a regroup.
+fn regroup_with(
+    conn: &Connection,
+    clustering_threshold: f32,
+    meanwhile: impl FnOnce(&Connection),
+) -> Result<usize, String> {
     let err = |e: rusqlite::Error| format!("Face grouping failed: {e}");
     let join = join_similarity(clustering_threshold);
+    // Grouping a big library takes a while, and the user may merge, name
+    // or correct someone meanwhile. Writing groups worked out from before
+    // that would undo it, or point faces at a person merged away.
+    let before = fingerprint(conn).map_err(err)?;
     let faces = load_faces(conn).map_err(err)?;
     if faces.is_empty() {
         return Ok(0);
@@ -390,7 +439,12 @@ pub fn regroup(conn: &Connection, clustering_threshold: f32) -> Result<usize, St
         }
     }
 
-    write_groups(conn, &faces, &groups, &alive).map_err(err)
+    meanwhile(conn);
+    match write_groups(conn, &faces, &groups, &alive, before) {
+        Ok(Some(n)) => Ok(n),
+        Ok(None) => Err(CHANGED_WHILE_GROUPING.to_string()),
+        Err(e) => Err(err(e)),
+    }
 }
 
 /// Save the groups, keeping cluster ids where a group is mostly an existing
@@ -400,14 +454,16 @@ fn write_groups(
     faces: &[Face],
     groups: &[Group],
     alive: &[bool],
-) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    before: (i64, i64, i64, i64, i64, i64, i64),
+) -> rusqlite::Result<Option<usize>> {
+    // Taking the write lock first: nobody can change people between the
+    // check and the writes.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if fingerprint(&tx)? != before {
+        return Ok(None);
+    }
     let named: HashSet<i64> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM face_clusters
-              WHERE COALESCE(is_user_named, 0) = 1 OR name IS NOT NULL
-                 OR COALESCE(user_kept, 0) = 1",
-        )?;
+        let mut stmt = tx.prepare(&format!("SELECT c.id FROM face_clusters c WHERE {VOUCHED}"))?;
         let ids = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -527,7 +583,7 @@ fn write_groups(
         [],
     )?;
     tx.commit()?;
-    Ok(multi)
+    Ok(Some(multi))
 }
 
 /// Measure sharpness for faces found before it was stored, from their saved
@@ -783,6 +839,43 @@ mod tests {
         regroup(&conn, 0.45).unwrap();
         assert_eq!(cluster_of(&conn, 10), a);
         assert_eq!(cluster_of(&conn, 20), b);
+    }
+
+    #[test]
+    fn a_change_made_while_grouping_is_not_undone() {
+        let conn = db();
+        two_people(&conn);
+        regroup(&conn, 0.45).unwrap();
+        let a = cluster_of(&conn, 10).unwrap();
+        let b = cluster_of(&conn, 20).unwrap();
+        // The user merges the two while grouping is working.
+        let out = regroup_with(&conn, 0.45, |c| {
+            c.execute("UPDATE faces SET cluster_id = ?1 WHERE cluster_id = ?2", [a, b]).unwrap();
+            c.execute("UPDATE face_clusters SET user_kept = 1 WHERE id = ?1", [a]).unwrap();
+            c.execute("DELETE FROM face_clusters WHERE id = ?1", [b]).unwrap();
+        });
+        assert_eq!(out, Err(CHANGED_WHILE_GROUPING.to_string()));
+        assert_eq!(cluster_of(&conn, 20), Some(a), "the merge was undone");
+        // Run again, it keeps the merge.
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 20), Some(a));
+    }
+
+    #[test]
+    fn a_person_with_a_confirmed_face_stays_whole() {
+        // An unnamed person, one of whose faces the user confirmed: a face
+        // of someone else they moved in. The rest must not leave for a new
+        // person and leave the id (and its marks) behind on that one face.
+        let conn = db();
+        two_people(&conn);
+        conn.execute("INSERT INTO face_clusters (id) VALUES (40)", []).unwrap();
+        conn.execute("UPDATE faces SET cluster_id = 40 WHERE id BETWEEN 10 AND 15", []).unwrap();
+        conn.execute("UPDATE faces SET cluster_id = 40, user_confirmed = 1 WHERE id = 25", []).unwrap();
+        regroup(&conn, 0.45).unwrap();
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 10 + k), Some(40), "face {} left", 10 + k);
+        }
+        assert_eq!(cluster_of(&conn, 25), Some(40));
     }
 
     #[test]

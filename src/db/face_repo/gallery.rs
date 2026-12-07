@@ -82,6 +82,13 @@ impl<'a> FaceRepo<'a> {
 
         // Auto members can't include faces already sticky.
         let mut auto: Vec<(i64, FaceEmbedding, f32)> = Vec::new();
+        // Similarity between auto members, and of each to all sticky ones,
+        // kept up to date as members change: picking which member to
+        // replace then costs no new comparisons. (Recomputing every pair
+        // for every face made a merge into someone with hundreds of faces
+        // take seconds.)
+        let mut pair: Vec<Vec<f32>> = Vec::new();
+        let mut to_sticky: Vec<f32> = Vec::new();
         for row in rows {
             let (face_id, bytes, confidence) = row?;
             if sticky_ids.contains(&face_id) {
@@ -95,58 +102,47 @@ impl<'a> FaceRepo<'a> {
                 );
                 continue;
             };
+            let sims: Vec<f32> = sticky.iter().map(|(_, other)| emb.cosine_similarity(other)).collect();
+            let vs_sticky: f32 = sims.iter().sum();
+            let vs_sticky_min = sims.iter().copied().fold(1.0f32, f32::min);
+            let vs_auto: Vec<f32> = auto.iter().map(|(_, other, _)| emb.cosine_similarity(other)).collect();
 
             // Seed with the top-N by confidence until we hit the cap.
-            let total = sticky.len() + auto.len();
-            if total < MAX_GALLERY {
+            if sticky.len() + auto.len() < MAX_GALLERY {
+                for (row, s) in pair.iter_mut().zip(&vs_auto) {
+                    row.push(*s);
+                }
+                let mut mine = vs_auto;
+                mine.push(1.0);
+                pair.push(mine);
+                to_sticky.push(vs_sticky);
                 auto.push((face_id, emb, confidence));
                 continue;
             }
 
             // Check diversity against both sticky and auto members.
-            let mut min_similarity = 1.0f32;
-            for (_, existing) in &sticky {
-                let sim = emb.cosine_similarity(existing);
-                if sim < min_similarity {
-                    min_similarity = sim;
-                }
-            }
-            for (_, existing, _) in &auto {
-                let sim = emb.cosine_similarity(existing);
-                if sim < min_similarity {
-                    min_similarity = sim;
-                }
-            }
-
-            if min_similarity < DIVERSITY_THRESHOLD {
-                // Replace the most redundant *auto* entry (sticky ones are untouchable).
+            let min_similarity = vs_auto.iter().copied().fold(vs_sticky_min, f32::min);
+            if min_similarity < DIVERSITY_THRESHOLD && !auto.is_empty() {
+                // Replace the auto member with the lowest average similarity
+                // to the rest (sticky ones are untouchable).
+                let others = (sticky.len() + auto.len() - 1) as f32;
                 let mut replace_idx = 0usize;
                 let mut replace_score = 2.0f32;
-                for (idx, (_, existing, _)) in auto.iter().enumerate() {
-                    let mut avg = 0.0f32;
-                    let mut cnt = 0.0f32;
-                    for (_, other) in &sticky {
-                        avg += existing.cosine_similarity(other);
-                        cnt += 1.0;
-                    }
-                    for (j, (_, other, _)) in auto.iter().enumerate() {
-                        if idx == j {
-                            continue;
-                        }
-                        avg += existing.cosine_similarity(other);
-                        cnt += 1.0;
-                    }
-                    if cnt > 0.0 {
-                        avg /= cnt;
-                    }
+                for (idx, row) in pair.iter().enumerate() {
+                    let total = to_sticky[idx] + row.iter().sum::<f32>() - row[idx];
+                    let avg = if others > 0.0 { total / others } else { 0.0 };
                     if avg < replace_score {
                         replace_score = avg;
                         replace_idx = idx;
                     }
                 }
-                if !auto.is_empty() {
-                    auto[replace_idx] = (face_id, emb, confidence);
+                for (j, s) in vs_auto.iter().enumerate() {
+                    pair[j][replace_idx] = *s;
+                    pair[replace_idx][j] = *s;
                 }
+                pair[replace_idx][replace_idx] = 1.0;
+                to_sticky[replace_idx] = vs_sticky;
+                auto[replace_idx] = (face_id, emb, confidence);
             }
         }
 

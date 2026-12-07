@@ -552,7 +552,7 @@ pub fn suggestions_for_today(
     for (id, name) in rotate(albums_with_photos(conn)?, day / 2) {
         sources.push((
             SuggestionSource::Album { id },
-            name,
+            shown_album_name(&name).to_string(),
             album_photo_ids(conn, id)?,
         ));
     }
@@ -634,6 +634,22 @@ fn rotate<T>(mut items: Vec<T>, day: usize) -> Vec<T> {
 
 /// User albums with enough live photos to pick from, oldest first so the
 /// rotation order doesn't shift every time an album is edited.
+/// An album name without a trailing date ("A day in Prayagraj · Feb 01,
+/// 2025", as older versions named them): the eyebrow already says when.
+fn shown_album_name(name: &str) -> &str {
+    match name.rsplit_once(" · ") {
+        Some((head, tail))
+            if !head.trim().is_empty()
+                && tail.contains(',')
+                && tail.trim_end().len() >= 4
+                && tail.trim_end()[tail.trim_end().len() - 4..].chars().all(|c| c.is_ascii_digit()) =>
+        {
+            head.trim_end()
+        }
+        _ => name,
+    }
+}
+
 fn albums_with_photos(conn: &Connection) -> SqliteResult<Vec<(i64, String)>> {
     let mut stmt = conn.prepare(
         r#"SELECT a.id, a.name FROM albums a
@@ -843,6 +859,13 @@ mod tests {
         picked.sort();
         assert_eq!(picked.len(), 2, "{picked:?}");
         assert!(picked.contains(&1));
+    }
+
+    #[test]
+    fn album_names_lose_a_repeated_date() {
+        assert_eq!(shown_album_name("A day in Prayagraj · Feb 01, 2025"), "A day in Prayagraj");
+        assert_eq!(shown_album_name("Mum · Dad"), "Mum · Dad");
+        assert_eq!(shown_album_name("bangalore"), "bangalore");
     }
 
     #[test]

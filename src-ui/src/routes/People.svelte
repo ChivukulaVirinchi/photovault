@@ -334,7 +334,7 @@
 </script>
 
 <PageHeader title="People">
-  <span class="count mono">{yours.length.toLocaleString()}{" "}<span class="muted">{yours.length === 1 ? "person" : "people"}</span></span>
+  {#if !loading}<span class="count mono">{yours.length.toLocaleString()}{" "}<span class="muted">{yours.length === 1 ? "person" : "people"}</span></span>{/if}
   {#if running && facesJob}
     <span class="run-status mono">
       {facesJob.processed.toLocaleString()}{facesJob.total ? ` / ${facesJob.total.toLocaleString()}` : ""}
@@ -423,8 +423,11 @@
 
 
   {#if loading}
-    <div class="empty">
-      <p class="working slow-reveal">Loading people…</p>
+    <!-- The shape of the page while it loads, not a blank one. -->
+    <div class="grid skeleton" aria-busy="true" aria-label="Loading people">
+      {#each Array(12) as _, i (i)}
+        <div class="card"><div class="frame"></div><div class="caption"><span class="bar"></span></div></div>
+      {/each}
     </div>
   {:else if clusters.length === 0 && !running}
     <div class="empty">
@@ -438,7 +441,7 @@
   {:else}
     {#if !running}
       <!-- One prompt at a time: a question first, then a pair to compare. -->
-      <PeopleQuestionCard bind:asking />
+      <PeopleQuestionCard bind:asking onchange={() => load(true)} />
       {#if !asking}
         <SamePersonCard onchange={() => load(true)} />
       {/if}
@@ -608,7 +611,7 @@
   .empty p.working { color: var(--ink); }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
     gap: var(--s-5) var(--s-3);
   }
   .card {
@@ -796,5 +799,23 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     padding: 0 var(--s-1);
+  }
+  .skeleton .frame {
+    background: var(--bg-card);
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  .skeleton .bar {
+    display: block;
+    width: 50%;
+    height: 0.8em;
+    margin: 0 auto;
+    border-radius: 4px;
+    background: var(--bg-card);
+  }
+  @keyframes breathe {
+    50% { opacity: 0.55; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton .frame { animation: none; }
   }
 </style>

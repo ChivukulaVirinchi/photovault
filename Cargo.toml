@@ -172,6 +172,10 @@ ort = { version = "=2.0.0-rc.11", default-features = false, features = ["coreml"
 [profile.dev.package.smriti]
 debug = 0
 strip = "debuginfo"
+# The dev build is what gets used day to day while building the app: face
+# grouping, galleries and title writing are number crunching that ran 10x
+# slower unoptimised and made People feel broken.
+opt-level = 1
 [profile.dev.package.smriti-tauri]
 debug = 0
 strip = "debuginfo"
@@ -189,6 +193,10 @@ opt-level = 3
 [profile.dev.package.ndarray]
 opt-level = 2
 [profile.dev.package.sha2]
+opt-level = 3
+# Every query the app makes runs in SQLite's C code; built unoptimised it
+# made People and Memories feel slow in the dev build.
+[profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
 [profile.release]

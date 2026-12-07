@@ -404,17 +404,25 @@ impl<'a> FaceRepo<'a> {
 
     /// Reject face to unknown: set cluster_id=NULL, user_confirmed=0. Write negative.
     pub fn reject_face_to_unknown(&self, face_id: i64, prev_cluster_id: i64) -> SqliteResult<()> {
+        self.reject_faces_to_unknown(&[face_id], prev_cluster_id)
+    }
+
+    /// [`Self::reject_face_to_unknown`] for several faces of one person: the
+    /// person's count and gallery are rebuilt once, not once per face.
+    pub fn reject_faces_to_unknown(&self, face_ids: &[i64], prev_cluster_id: i64) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
 
-        tx.execute(
-            "INSERT OR IGNORE INTO face_negatives (face_id, not_cluster_id) VALUES (?1, ?2)",
-            params![face_id, prev_cluster_id],
-        )?;
+        for &face_id in face_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO face_negatives (face_id, not_cluster_id) VALUES (?1, ?2)",
+                params![face_id, prev_cluster_id],
+            )?;
 
-        tx.execute(
-            "UPDATE faces SET cluster_id = NULL, user_confirmed = 0 WHERE id = ?1",
-            params![face_id],
-        )?;
+            tx.execute(
+                "UPDATE faces SET cluster_id = NULL, user_confirmed = 0 WHERE id = ?1",
+                params![face_id],
+            )?;
+        }
 
         Self::refresh_cluster_stats_tx(&tx, prev_cluster_id)?;
         Self::refresh_gallery_tx(&tx, prev_cluster_id)?;

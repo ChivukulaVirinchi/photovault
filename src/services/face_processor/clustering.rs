@@ -26,7 +26,15 @@ impl FaceProcessor {
         _resolver_weights: crate::ml::ResolverWeights,
     ) -> Result<usize, String> {
         let started = std::time::Instant::now();
-        let groups = super::regroup::regroup(face_repo.conn, clustering_threshold)?;
+        // People changed while it worked (the user merged or corrected
+        // someone): nothing was written, so work it out again from that.
+        let mut tries = 0;
+        let groups = loop {
+            match super::regroup::regroup(face_repo.conn, clustering_threshold) {
+                Err(e) if e == super::regroup::CHANGED_WHILE_GROUPING && tries < 3 => tries += 1,
+                other => break other?,
+            }
+        };
         face_repo
             .refresh_all_galleries()
             .map_err(|e| format!("Failed to refresh galleries: {}", e))?;

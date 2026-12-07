@@ -2,8 +2,6 @@
  * Bounded asset loads with explicit presentation state. The browser's resource
  * cache remains authoritative; no second unbounded decoded-image cache.
  */
-/// Thumbnails are small local files: a screenful (~15-30) should load
-/// together, not five at a time.
 const MAX_CONCURRENT = 5;
 const REQUEST_TIMEOUT_MS = 12_000;
 interface Request {

@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { shownAlbumName } from "../lib/albumName";
   import { countOf, spanLabel } from "../lib/format";
   import { photoLabel } from "../lib/a11y";
   import { trapFocus } from "../lib/actions/trapFocus";
@@ -435,7 +436,7 @@
             {/if}
             <span class="meta-chip mono">{a.photo_count}</span>
           </div>
-          <strong class="title">{a.name}</strong>
+          <strong class="title">{shownAlbumName(a.name)}</strong>
           {#if a.date_range_start && a.date_range_end}
             <span class="dates mono small">
               {spanLabel(a.date_range_start, a.date_range_end)}

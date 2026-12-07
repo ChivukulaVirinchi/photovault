@@ -371,7 +371,7 @@ pub async fn people_unclustered_faces(
 /// with whoever it really is, and pieces of a person merged by hand pull in
 /// the rest. Several quick corrections share one run; a face scan in progress
 /// regroups by itself.
-pub(crate) fn regroup_soon(app: &AppHandle) {
+pub(crate) fn regroup_soon<R: tauri::Runtime>(app: &AppHandle<R>) {
     regroup_after(app, REGROUP_AFTER_DECISION_MS);
 }
 
@@ -379,7 +379,7 @@ pub(crate) fn regroup_soon(app: &AppHandle) {
 /// face where the decision left it.
 const REGROUP_AFTER_DECISION_MS: u64 = 11_000;
 
-pub(crate) fn regroup_after(app: &AppHandle, delay_ms: u64) {
+pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static ASKED: AtomicU64 = AtomicU64::new(0);
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -434,6 +434,11 @@ pub(crate) fn regroup_after(app: &AppHandle, delay_ms: u64) {
             Ok(Ok(_)) => {
                 let _ = app.emit(crate::events::EV_PEOPLE_REGROUPED, ());
             }
+            // The user changed people while it worked: nothing was written,
+            // so work it out again from what they did.
+            Ok(Err(e)) if e == smriti::services::face_processor::regroup::CHANGED_WHILE_GROUPING => {
+                regroup_after(&app, 2_000);
+            }
             Ok(Err(e)) => tracing::warn!("Regrouping after a correction failed: {e}"),
             Err(e) => tracing::warn!("Regrouping after a correction failed: {e}"),
         }
@@ -448,8 +453,8 @@ pub struct FaceActionArgs {
 }
 
 #[tauri::command]
-pub async fn people_face_confirm(
-    app: AppHandle,
+pub async fn people_face_confirm<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceActionArgs,
 ) -> CommandResult<String> {
@@ -475,8 +480,8 @@ pub struct FaceConfirmToClusterArgs {
 }
 
 #[tauri::command]
-pub async fn people_face_confirm_to_cluster(
-    app: AppHandle,
+pub async fn people_face_confirm_to_cluster<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceConfirmToClusterArgs,
 ) -> CommandResult<String> {
@@ -497,8 +502,8 @@ pub async fn people_face_confirm_to_cluster(
 }
 
 #[tauri::command]
-pub async fn people_face_reject(
-    app: AppHandle,
+pub async fn people_face_reject<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceActionArgs,
 ) -> CommandResult<String> {
@@ -531,10 +536,7 @@ pub async fn people_face_reject(
     ids.extend(&lookalikes);
     undoable_many(&lib.drive_root, &db.conn, &ids, || {
         if let (Some(c), false) = (from, lookalikes.is_empty()) {
-            let repo = FaceRepo::new(&db.conn);
-            for &f in &lookalikes {
-                repo.reject_face_to_unknown(f, c)?;
-            }
+            FaceRepo::new(&db.conn).reject_faces_to_unknown(&lookalikes, c)?;
         }
         if let Some(cluster_id) = args.not_cluster_id {
             ensure_face_cluster(&db.conn, cluster_id)?;
@@ -579,8 +581,8 @@ pub struct FaceReassignArgs {
 }
 
 #[tauri::command]
-pub async fn people_face_reassign(
-    app: AppHandle,
+pub async fn people_face_reassign<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceReassignArgs,
 ) -> CommandResult<String> {
@@ -1291,8 +1293,8 @@ pub struct PeopleMergeResultDto {
 }
 
 #[tauri::command]
-pub async fn people_merge(
-    app: AppHandle,
+pub async fn people_merge<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: PeopleMergeArgs,
 ) -> CommandResult<PeopleMergeResultDto> {
@@ -1343,8 +1345,8 @@ pub async fn people_merge(
 
 /// Undo [`people_merge`]: the two become separate people again, for good.
 #[tauri::command]
-pub async fn people_unmerge(
-    app: AppHandle,
+pub async fn people_unmerge<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: MergeUndoDto,
 ) -> CommandResult<()> {
@@ -1370,8 +1372,8 @@ pub struct FaceIgnoreArgs {
 
 /// "Not a face": the detection leaves its person and is never grouped again.
 #[tauri::command]
-pub async fn people_face_ignore(
-    app: AppHandle,
+pub async fn people_face_ignore<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceIgnoreArgs,
 ) -> CommandResult<String> {
@@ -1476,8 +1478,8 @@ pub struct FaceUndoArgs {
 
 /// Take back a face decision, if nothing has changed the face since.
 #[tauri::command]
-pub async fn people_face_undo(
-    app: AppHandle,
+pub async fn people_face_undo<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: FaceUndoArgs,
 ) -> CommandResult<()> {
@@ -1503,9 +1505,8 @@ pub async fn people_face_undo(
                 });
             }
         }
-        for (before, _) in &undo.faces {
-            repo.restore_face(before)?;
-        }
+        let befores: Vec<_> = undo.faces.iter().map(|(before, _)| before).collect();
+        repo.restore_faces(&befores)?;
         Ok(())
     })
     .await;

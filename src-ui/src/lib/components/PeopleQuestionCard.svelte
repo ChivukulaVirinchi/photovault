@@ -12,8 +12,10 @@
   import { libraryStore } from "../stores/library.svelte";
   import { thumbUrl } from "../thumbnail";
 
-  /// Whether a question is showing, so other prompts can wait their turn.
-  let { asking = $bindable(false) }: { asking?: boolean } = $props();
+  /// Whether a question is showing, so other prompts can wait their turn;
+  /// `onchange` after anything that changes who is in People, so the page
+  /// shows it at once.
+  let { asking = $bindable(false), onchange = () => {} }: { asking?: boolean; onchange?: () => void } = $props();
   let question = $state<PeopleQuestionDto | null>(null);
   $effect(() => { asking = question != null; });
   let busy = $state(false);
@@ -51,9 +53,16 @@
       if (q.kind === "you" && value === "yes") toasts.success("Got it. Smriti will call you \"you\".");
       if (q.kind === "know" && value === "aside") {
         toasts.undoable("Set aside. Their photos stay where they are.", async () => {
-          await people.setAside(q.person.id, false);
+          try {
+            await people.setAside(q.person.id, false);
+            onchange();
+            await load();
+          } catch (e) {
+            toasts.error(commandErrorMessage(e));
+          }
         });
       }
+      onchange();
       await load();
     } catch (e) {
       toasts.error(commandErrorMessage(e));
@@ -69,6 +78,7 @@
     try {
       await people.rename(q.person.id, n);
       await people.answer("know", q.person.id, "keep");
+      onchange();
       await load();
     } catch (e) {
       toasts.error(commandErrorMessage(e));
@@ -83,18 +93,29 @@
     if (busy) return;
     busy = true;
     const undos: MergeUndo[] = [];
+    const undoAll = async () => {
+      try {
+        for (const undo of [...undos].reverse()) await people.unmerge(undo);
+      } catch (e) {
+        toasts.error(commandErrorMessage(e));
+      }
+      onchange();
+      await load();
+    };
     try {
       for (const other of q.others) {
         const result = await people.merge(other.id, q.person.id);
         undos.push(result.undo);
       }
-      toasts.undoable(`${q.others.length + 1} became one: ${q.person.name}.`, async () => {
-        for (const undo of undos.reverse()) await people.unmerge(undo);
-      });
-      await load();
+      toasts.undoable(`${q.others.length + 1} became one: ${q.person.name}.`, undoAll);
     } catch (e) {
-      toasts.error(commandErrorMessage(e));
+      // Some were joined before one failed: say so, and they can be split
+      // again like a full merge.
+      if (undos.length > 0) toasts.undoable(`Joined ${undos.length + 1}; one couldn't be.`, undoAll);
+      else toasts.error(commandErrorMessage(e));
     } finally {
+      onchange();
+      await load();
       busy = false;
     }
   }
