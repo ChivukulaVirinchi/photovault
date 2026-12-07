@@ -34,6 +34,14 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
+        .setup(|app| {
+            use tauri::Emitter;
+            let handle = app.handle().clone();
+            smriti::services::title_writer::on_written(move || {
+                let _ = handle.emit(crate::events::EV_TITLES_WRITTEN, ());
+            });
+            Ok(())
+        })
         // The optional visual-search text model (~1.1 GB) is no longer
         // preloaded at launch, where its read competed with the WebView's
         // first paint. `spawn_semantic_warmup` loads it in the background

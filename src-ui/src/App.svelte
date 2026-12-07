@@ -201,9 +201,15 @@
     events.onPeopleRegrouped(() => dataRevision.bump())
       .then((stop) => { if (disposed) stop(); else stopPeople = stop; })
       .catch((e) => console.warn("people subscription failed", e));
+    // Titles written in the background replace the plain ones shown.
+    let stopTitles: (() => void) | undefined;
+    events.onTitlesWritten(() => dataRevision.bump())
+      .then((stop) => { if (disposed) stop(); else stopTitles = stop; })
+      .catch((e) => console.warn("titles subscription failed", e));
     return () => {
       disposed = true;
       stopPeople?.();
+      stopTitles?.();
       stopDrive?.();
       stopSetup?.();
       stopReconcile?.();

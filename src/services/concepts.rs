@@ -156,8 +156,8 @@ pub fn label_pending(
     Ok(found.len())
 }
 
-/// The things a set of photos is about: shown in at least two photos and a
-/// fifth of those looked at, most common first, at most four.
+/// The things a set of photos is about: shown in at least two photos and an
+/// eighth of those looked at, most common first, at most four.
 pub fn dominant(conn: &Connection, ids: &[i64]) -> Vec<&'static str> {
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
     let mut looked = 0usize;
@@ -181,7 +181,7 @@ pub fn dominant(conn: &Connection, ids: &[i64]) -> Vec<&'static str> {
             }
         }
     }
-    let need = 2.max(looked.div_ceil(5));
+    let need = 2.max(looked.div_ceil(8));
     let mut out: Vec<(&'static str, usize)> = counts.into_iter().filter(|(_, n)| *n >= need).collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     out.into_iter().take(4).map(|(k, _)| k).collect()

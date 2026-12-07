@@ -265,6 +265,7 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
     let home =
         crate::services::album_suggestions::home(conn).map(|(city, country, _, _)| (city, country));
     let mut written: Vec<String> = Vec::new();
+    let budget = crate::services::title_writer::Budget::new(std::time::Duration::from_millis(2500));
     for memory in &mut all {
         retitle(conn, memory, today, &home);
         // A title written for these photos, when the title model is
@@ -276,6 +277,7 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
             today,
             &memory.id,
             &written,
+            &budget,
         ) {
             memory.title = t;
         }
@@ -437,6 +439,7 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              || '|' || (SELECT count(*) FROM photo_quality)
              || '|' || (SELECT count(*) FROM photo_scenes)
              || '|' || (SELECT count(*) FROM photo_concepts)
+             || '|' || (SELECT count(*) FROM written_titles)
              || '|' || (SELECT ifnull(group_concat(cluster_id || ':' || set_aside || is_you
                                                    || ifnull(birthday, '')), '')
                         FROM person_marks)"#,

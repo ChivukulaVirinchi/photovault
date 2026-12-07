@@ -17,6 +17,7 @@ pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(CURATION_SQL)?;
     conn.execute_batch(PEOPLE_MARKS_SQL)?;
     conn.execute_batch(CONCEPTS_SQL)?;
+    conn.execute_batch(WRITTEN_TITLES_SQL)?;
     tracing::info!("Database schema created successfully");
     Ok(())
 }
@@ -70,6 +71,15 @@ CREATE TABLE IF NOT EXISTS person_marks (
     set_aside INTEGER NOT NULL DEFAULT 0,
     is_you INTEGER NOT NULL DEFAULT 0,
     birthday TEXT
+);
+";
+
+/// Drafts the title writer wrote (see `services::title_writer`), by what it
+/// was told: written once, chosen from each time.
+pub(crate) const WRITTEN_TITLES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS written_titles (
+    key TEXT PRIMARY KEY,
+    drafts TEXT NOT NULL
 );
 ";
 

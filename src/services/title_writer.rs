@@ -114,7 +114,12 @@ impl Moment {
                 }
                 if let Some(start) = start {
                     match last_visit_before(conn, &place.city, &place.country, start.date()) {
-                        None => m.first_visit = true,
+                        None if has_history(conn, start.date())
+                            && matches!(kind, "trip" | "day_out" | "gathering" | "birthday") =>
+                        {
+                            m.first_visit = true
+                        }
+                        None => {}
                         Some(year) => {
                             let gap = start.year() as i64 - year as i64;
                             if gap >= 2 {
@@ -145,8 +150,16 @@ impl Moment {
                 }
             }
         }
-        m.people = facts.regulars(0.25, 3).into_iter().map(str::to_string).collect();
-        m.you = you_are_in(conn, ids);
+        // Someone named "You" is the user: said as `you`, not a name.
+        let regulars = facts.regulars(0.25, 4);
+        let named_you = regulars.iter().any(|n| n.eq_ignore_ascii_case("you"));
+        m.people = regulars
+            .into_iter()
+            .filter(|n| !n.eq_ignore_ascii_case("you"))
+            .take(3)
+            .map(str::to_string)
+            .collect();
+        m.you = named_you || you_are_in(conn, ids);
         m.group = Some(match facts.faces {
             0 | 1 => "alone",
             2 => "two",
@@ -183,6 +196,18 @@ fn last_visit_before(conn: &Connection, city: &str, country: &str, before: Naive
     )
     .ok()
     .flatten()
+}
+
+/// Whether the library goes back a year before `date`: only then can a
+/// place with no earlier photos be called a first visit.
+fn has_history(conn: &Connection, date: NaiveDate) -> bool {
+    let year_before = (date - chrono::Duration::days(365)).format("%Y-%m-%d").to_string();
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE date_taken < ?1 AND is_trashed = FALSE)",
+        [year_before],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 /// Whether the user (if they said which person they are) is prominent in a
@@ -393,14 +418,10 @@ impl TitleWriter {
             .collect())
     }
 
-    /// A title for `moment`, unlike any in `avoid`; `None` when no draft is
-    /// true to the facts.
-    pub fn write(&self, moment: &Moment, seed: u64, avoid: &[String]) -> Option<String> {
-        if moment.things.is_empty() {
-            return None;
-        }
+    /// The model's input for `moment` (tone chosen by `seed`), and the
+    /// tokens it may not write: slots the moment can't fill.
+    fn plan(&self, moment: &Moment, seed: u64) -> (String, HashSet<usize>) {
         let tone = pick_tone(moment.kind, seed);
-        // Slots the moment can't fill are never written.
         let mut banned: HashSet<usize> = [PAD, BOS, UNK].into_iter().collect();
         for (i, token) in self.tgt.iter().enumerate() {
             let usable = match token.as_str() {
@@ -414,22 +435,56 @@ impl TitleWriter {
                 banned.insert(i);
             }
         }
-        let drafts = match self.drafts(&moment.serialize(tone), seed, &banned) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::debug!("title drafts failed: {e}");
-                return None;
-            }
-        };
-        let mut true_ones: Vec<(String, f32)> = drafts
+        (moment.serialize(tone), banned)
+    }
+
+    /// The draft to use: true to the facts, well written, naming the people
+    /// a story is about, and the one the model was surest of of those not
+    /// like a title nearby.
+    fn choose(&self, moment: &Moment, drafts: Vec<(String, f32)>, avoid: &[String]) -> Option<String> {
+        let about_people = matches!(moment.kind, "person_story" | "together" | "birthday")
+            && !moment.people.is_empty();
+        let mut good: Vec<(String, f32)> = drafts
             .into_iter()
             .filter(|(d, _)| true_to(d, moment) && self.well_written(d))
+            .filter(|(d, _)| !about_people || d.contains("{PERSON_1}"))
             .collect();
-        // The one the model was surest of, of those not like a title nearby.
-        true_ones.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let true_ones: Vec<String> = true_ones.into_iter().map(|(d, _)| fill(&d, moment)).collect();
-        let fresh = true_ones.iter().find(|t| avoid.iter().all(|a| !alike(t, a)));
-        fresh.or(true_ones.first()).cloned()
+        good.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let good: Vec<String> = good.into_iter().map(|(d, _)| fill(&d, moment)).collect();
+        let fresh = good.iter().find(|t| avoid.iter().all(|a| !alike(t, a)));
+        fresh.or(good.first()).cloned()
+    }
+
+    /// A title for `moment`, unlike any in `avoid`; `None` when no draft
+    /// holds up. Not saved: [`title_for`] is what the app uses.
+    pub fn write(&self, moment: &Moment, seed: u64, avoid: &[String]) -> Option<String> {
+        if moment.things.is_empty() {
+            return None;
+        }
+        let (src, banned) = self.plan(moment, seed);
+        let drafts = self.drafts(&src, seed, &banned).ok()?;
+        debug_drafts(&src, &drafts, moment, self);
+        self.choose(moment, drafts, avoid)
+    }
+
+    /// Identifies this model, so drafts saved by another one are not reused.
+    fn id(&self) -> String {
+        format!("{}:{}", self.tgt.len(), self.words.len())
+    }
+}
+
+fn debug_drafts(src: &str, drafts: &[(String, f32)], moment: &Moment, writer: &TitleWriter) {
+    if std::env::var_os("SMRITI_TITLES_DEBUG").is_none() {
+        return;
+    }
+    eprintln!("  facts: {src}");
+    for (d, sure) in drafts {
+        eprintln!(
+            "    {:5.2} {}{} {d}",
+            sure,
+            if true_to(d, moment) { "T" } else { "-" },
+            if writer.well_written(d) { "W" } else { "-" }
+        );
     }
 }
 
@@ -547,6 +602,10 @@ fn true_to(draft: &str, m: &Moment) -> bool {
     if !m.you && w.iter().any(|x| matches!(x.as_str(), "we" | "our" | "us" | "we're")) {
         return false;
     }
+    // The group is a fact to write from, not words to copy.
+    if ["big group", "small group"].iter().any(|g| has_phrase(&w, g)) {
+        return false;
+    }
     for (key, _) in concepts::CONCEPTS {
         if !m.things.contains(key) && has_phrase(&w, key) {
             return false;
@@ -627,7 +686,27 @@ pub fn seed_of(text: &str) -> u64 {
     h
 }
 
+/// How long a screen may spend writing titles before the rest are left
+/// to the background (and the screen shows plain ones meanwhile).
+pub struct Budget {
+    until: std::time::Instant,
+}
+
+impl Budget {
+    pub fn new(time: std::time::Duration) -> Self {
+        Self { until: std::time::Instant::now() + time }
+    }
+
+    fn left(&self) -> bool {
+        std::time::Instant::now() < self.until
+    }
+}
+
 /// A model-written title for these photos, or `None` to keep the plain one.
+/// Drafts are written once and kept in the library (`written_titles`), so
+/// the same photos with the same facts never cost the model again. When
+/// `budget` has run out, the drafts are written in the background and
+/// `None` is returned for now; [`on_written`] says when they're ready.
 pub fn title_for(
     conn: &Connection,
     kind: &'static str,
@@ -635,11 +714,122 @@ pub fn title_for(
     today: NaiveDate,
     key: &str,
     avoid: &[String],
+    budget: &Budget,
+) -> Option<String> {
+    writer()?;
+    title_from(conn, kind, ids, &Facts::gather(conn, ids), today, key, avoid, budget)
+}
+
+/// [`title_for`], with the facts already gathered.
+#[allow(clippy::too_many_arguments)]
+pub fn title_from(
+    conn: &Connection,
+    kind: &'static str,
+    ids: &[i64],
+    facts: &Facts,
+    today: NaiveDate,
+    key: &str,
+    avoid: &[String],
+    budget: &Budget,
 ) -> Option<String> {
     let writer = writer()?;
-    let facts = Facts::gather(conn, ids);
-    let moment = Moment::gather(conn, kind, ids, &facts, today);
-    writer.write(&moment, seed_of(key), avoid)
+    let moment = Moment::gather(conn, kind, ids, facts, today);
+    if moment.things.is_empty() {
+        return None;
+    }
+    let seed = seed_of(key);
+    let (src, banned) = writer.plan(&moment, seed);
+    let cache_key = format!("{:016x}", seed_of(&format!("{}|{src}|{seed}", writer.id())));
+    let drafts = match saved(conn, &cache_key) {
+        Some(drafts) => drafts,
+        None if budget.left() => {
+            let drafts = writer.drafts(&src, seed, &banned).ok()?;
+            save(conn, &cache_key, &drafts);
+            debug_drafts(&src, &drafts, &moment, writer);
+            drafts
+        }
+        None => {
+            later(conn, kind, ids, today, key);
+            return None;
+        }
+    };
+    writer.choose(&moment, drafts, avoid)
+}
+
+fn saved(conn: &Connection, key: &str) -> Option<Vec<(String, f32)>> {
+    let text: String = conn
+        .query_row("SELECT drafts FROM written_titles WHERE key = ?1", [key], |r| r.get(0))
+        .ok()?;
+    Some(
+        text.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(sure, d)| (d.to_string(), sure.parse().unwrap_or(-9.0)))
+            .collect(),
+    )
+}
+
+fn save(conn: &Connection, key: &str, drafts: &[(String, f32)]) {
+    let text: Vec<String> = drafts.iter().map(|(d, s)| format!("{s}\t{d}")).collect();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO written_titles (key, drafts) VALUES (?1, ?2)",
+        rusqlite::params![key, text.join("\n")],
+    );
+}
+
+struct Job {
+    db: PathBuf,
+    kind: &'static str,
+    ids: Vec<i64>,
+    today: NaiveDate,
+    key: String,
+}
+
+static ON_WRITTEN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Called (on a background thread) when titles left for later are written,
+/// so the app can show them.
+pub fn on_written(callback: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_WRITTEN.set(Box::new(callback));
+}
+
+/// Write these drafts on the background writer, one at a time.
+fn later(conn: &Connection, kind: &'static str, ids: &[i64], today: NaiveDate, key: &str) {
+    static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> = OnceLock::new();
+    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let Some(db) = conn.path().filter(|p| !p.is_empty()).map(PathBuf::from) else {
+        return;
+    };
+    let pending = PENDING.get_or_init(Default::default);
+    if !pending.lock().map(|mut p| p.insert(key.to_string())).unwrap_or(false) {
+        return;
+    }
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("title-writer".into())
+            .spawn(move || {
+                let long = std::time::Duration::from_secs(3600);
+                while let Ok(job) = receive.recv() {
+                    if let Ok(conn) = Connection::open(&job.db) {
+                        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+                        title_for(&conn, job.kind, &job.ids, job.today, &job.key, &[], &Budget::new(long));
+                    }
+                    if let Ok(mut p) = pending.lock() {
+                        p.remove(&job.key);
+                        if p.is_empty() {
+                            if let Some(callback) = ON_WRITTEN.get() {
+                                callback();
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("title writer thread");
+        Mutex::new(send)
+    });
+    if let Ok(send) = queue.lock() {
+        let _ = send.send(Job { db, kind, ids: ids.to_vec(), today, key: key.to_string() });
+    }
 }
 
 #[cfg(test)]
@@ -683,6 +873,7 @@ mod tests {
         assert!(!true_to("My favourite beach", &m)); // Smriti isn't the one remembering
         assert!(!true_to("Our December beach", &m)); // the user isn't in it
         assert!(!true_to("Sunset", &m)); // too short
+        assert!(!true_to("Sunset, small group", &m)); // a label, not a title
         assert_eq!(fill("{PERSON_1} in {PLACE}", &m), "Meera in Goa");
     }
 

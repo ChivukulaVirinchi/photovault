@@ -30,6 +30,9 @@ export const events = {
       stop();
     };
   },
+  /// Titles the background writer finished: shown on the next look.
+  onTitlesWritten: (cb: () => void) =>
+    listen("titles:written", () => cb()) as Promise<UnlistenFn>,
   onScanReconciled: (cb: (p: ScanReconciled) => void) =>
     listen<ScanReconciled>("scan:reconciled", (e) => cb(e.payload)) as Promise<UnlistenFn>,
 };

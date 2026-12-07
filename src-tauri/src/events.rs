@@ -19,6 +19,8 @@ pub const EV_FACES_PROGRESS: &str = "faces:progress";
 pub const EV_FACES_COMPLETE: &str = "faces:complete";
 /// People were regrouped in the background after a correction.
 pub const EV_PEOPLE_REGROUPED: &str = "people:regrouped";
+/// Titles left for the background are written: memories and albums refresh.
+pub const EV_TITLES_WRITTEN: &str = "titles:written";
 pub const EV_DUPLICATES_PROGRESS: &str = "duplicates:progress";
 pub const EV_DUPLICATES_COMPLETE: &str = "duplicates:complete";
 pub const EV_BURSTS_PROGRESS: &str = "bursts:progress";

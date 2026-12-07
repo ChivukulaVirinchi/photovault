@@ -90,6 +90,7 @@ impl Facts {
         let mut places: HashMap<(String, String), Place> = HashMap::new();
         let mut latitudes = Vec::new();
         let mut people: HashMap<String, usize> = HashMap::new();
+        let known = crate::services::album_suggestions::known_people(conn);
         for chunk in ids.chunks(900) {
             let marks = vec!["?"; chunk.len()].join(",");
             let sql = format!(
@@ -136,28 +137,29 @@ impl Facts {
             // People hidden from memories never appear in a title, and
             // strangers in the background don't count as company.
             let sql = format!(
-                "WITH {known}
-                 SELECT fc.name, COUNT(DISTINCT f.photo_id)
+                "SELECT fc.id, fc.name, COUNT(DISTINCT f.photo_id)
                  FROM faces f JOIN face_clusters fc ON fc.id = f.cluster_id
                  WHERE f.photo_id IN ({marks})
-                   AND fc.id IN (SELECT cluster_id FROM known)
                    AND {prominent}
                    AND NOT EXISTS (SELECT 1 FROM person_marks pm
                                    WHERE pm.cluster_id = fc.id AND pm.is_you = 1)
                    AND NOT EXISTS (SELECT 1 FROM memory_blocks mb
                                    WHERE mb.kind = 'person' AND mb.target_key = CAST(fc.id AS TEXT))
                  GROUP BY fc.id",
-                known = crate::services::album_suggestions::KNOWN_PEOPLE_CTE,
                 prominent = crate::services::circle::PROMINENT,
             );
             if let Ok(mut stmt) = conn.prepare(&sql) {
                 let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
                     Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, i64>(1)? as usize,
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, i64>(2)? as usize,
                     ))
                 });
-                for (name, count) in rows.into_iter().flatten().flatten() {
+                for (id, name, count) in rows.into_iter().flatten().flatten() {
+                    if !known.contains(&id) {
+                        continue;
+                    }
                     facts.faces += 1;
                     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
                         *people.entry(name.trim().to_string()).or_default() += count;
@@ -731,7 +733,12 @@ fn lower_first(text: &str) -> String {
 }
 
 fn join(names: &[&str]) -> String {
-    match names {
+    // Someone named "You" is the user: "with Amma and you".
+    let names: Vec<&str> = names
+        .iter()
+        .map(|n| if n.eq_ignore_ascii_case("you") { "you" } else { n })
+        .collect();
+    match names.as_slice() {
         [] => String::new(),
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),

@@ -92,6 +92,43 @@ pub(crate) const KNOWN_PEOPLE_CTE: &str = "known AS MATERIALIZED (
                    SELECT 1 FROM faces g WHERE g.photo_id = f.photo_id AND g.sharpness >= 150))))
              THEN substr(p.date_taken, 1, 10) END) >= 3)";
 
+/// The people [`KNOWN_PEOPLE_CTE`] picks out, worked out once and again
+/// only when faces, names or marks change: it scans every face, too slow to
+/// run for each title.
+pub fn known_people(conn: &Connection) -> std::sync::Arc<HashSet<i64>> {
+    use std::sync::{Arc, Mutex};
+    static CACHE: Mutex<Option<(String, Arc<HashSet<i64>>)>> = Mutex::new(None);
+    let fingerprint: String = conn
+        .query_row(
+            "SELECT (SELECT count(*) || ':' || total(cluster_id) || ':' || total(user_confirmed)
+                     || ':' || ifnull(max(id), 0) FROM faces)
+                 || '|' || (SELECT ifnull(group_concat(id || '=' || name), '') FROM face_clusters
+                            WHERE name IS NOT NULL)
+                 || '|' || (SELECT ifnull(group_concat(cluster_id || ':' || set_aside || is_you), '')
+                            FROM person_marks)
+                 || '|' || (SELECT total(is_trashed) FROM photos)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    let key = format!("{}|{fingerprint}", conn.path().unwrap_or(""));
+    if let Some((k, known)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key {
+            return known.clone();
+        }
+    }
+    let known: HashSet<i64> = conn
+        .prepare(&format!("WITH {KNOWN_PEOPLE_CTE} SELECT cluster_id FROM known"))
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<HashSet<i64>, _>>()
+        })
+        .unwrap_or_default();
+    let known = Arc::new(known);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, known.clone()));
+    known
+}
+
 /// A suggestion overlapping one the user already decided on (or one still
 /// waiting) by at least this share of the smaller set is the same moment.
 const SAME_MOMENT_OVERLAP: f64 = 0.5;
@@ -168,7 +205,13 @@ pub fn pick_cover(conn: &Connection, photo_ids: &[i64]) -> Option<i64> {
 /// now: scenes found since, people named since. Trips keep theirs (they
 /// depend on where home was that year, worked out at detection). `None`
 /// when the kind isn't re-titled.
-pub fn fresh_title(conn: &Connection, kind: &str, photo_ids: &[i64]) -> Option<String> {
+pub fn fresh_title(
+    conn: &Connection,
+    kind: &str,
+    photo_ids: &[i64],
+    avoid: &[String],
+    budget: &crate::services::title_writer::Budget,
+) -> Option<String> {
     let writer_kind = match kind {
         "event" => "day_out",
         "gathering" => "gathering",
@@ -176,12 +219,15 @@ pub fn fresh_title(conn: &Connection, kind: &str, photo_ids: &[i64]) -> Option<S
     };
     let key = format!("{kind}-{}", photo_ids.first().copied().unwrap_or(0));
     let today = chrono::Local::now().date_naive();
-    if let Some(t) = crate::services::title_writer::title_for(conn, writer_kind, photo_ids, today, &key, &[]) {
+    let facts = story::Facts::gather(conn, photo_ids);
+    if let Some(t) = crate::services::title_writer::title_from(
+        conn, writer_kind, photo_ids, &facts, today, &key, avoid, budget,
+    ) {
         return Some(t);
     }
     match kind {
-        "event" => Some(story::moment(&story::Facts::gather(conn, photo_ids)).joined()),
-        _ => Some(story::gathering(&story::Facts::gather(conn, photo_ids)).joined()),
+        "event" => Some(story::moment(&facts).joined()),
+        _ => Some(story::gathering(&facts).joined()),
     }
 }
 

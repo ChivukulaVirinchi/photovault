@@ -730,12 +730,22 @@ pub async fn albums_suggestions_list(
             clutter_count * 5 < s.photo_ids.len() * 3
         });
         let photos = PhotoRepo::new(&conn);
+        // Titles not written within this are written in the background.
+        let budget =
+            smriti::services::title_writer::Budget::new(std::time::Duration::from_millis(2500));
+        let mut written: Vec<String> = Vec::new();
         for s in &mut suggestions {
             // Titles and covers as Smriti knows the photos now (scenes,
             // sharpness, names learned since the idea was found). A new
             // title is kept, so accepting the idea names the album by it.
             if let Some(title) =
-                smriti::services::album_suggestions::fresh_title(&conn, &s.kind, &s.photo_ids)
+                smriti::services::album_suggestions::fresh_title(
+                    &conn,
+                    &s.kind,
+                    &s.photo_ids,
+                    &written,
+                    &budget,
+                )
             {
                 if title != s.title {
                     let _ = conn.execute(
@@ -745,6 +755,7 @@ pub async fn albums_suggestions_list(
                     s.title = title;
                 }
             }
+            written.push(s.title.clone());
             let better = smriti::services::album_suggestions::pick_cover_avoiding(
                 &conn,
                 &s.photo_ids,
