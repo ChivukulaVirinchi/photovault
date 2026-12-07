@@ -63,6 +63,15 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Stable for the same moment, different between moments: picks among
+    /// phrasings so similar days don't all read alike.
+    pub fn seed(&self) -> u64 {
+        use chrono::Datelike;
+        self.start
+            .map(|d| d.date().num_days_from_ce().unsigned_abs() as u64)
+            .unwrap_or(self.photos as u64)
+    }
+
     pub fn gather(conn: &Connection, ids: &[i64]) -> Facts {
         let home = crate::services::album_suggestions::home(conn)
             .map(|(city, country, _, _)| (city, country));
@@ -132,10 +141,14 @@ impl Facts {
                  FROM faces f JOIN face_clusters fc ON fc.id = f.cluster_id
                  WHERE f.photo_id IN ({marks})
                    AND fc.id IN (SELECT cluster_id FROM known)
+                   AND {prominent}
+                   AND NOT EXISTS (SELECT 1 FROM person_marks pm
+                                   WHERE pm.cluster_id = fc.id AND pm.is_you = 1)
                    AND NOT EXISTS (SELECT 1 FROM memory_blocks mb
                                    WHERE mb.kind = 'person' AND mb.target_key = CAST(fc.id AS TEXT))
                  GROUP BY fc.id",
                 known = crate::services::album_suggestions::KNOWN_PEOPLE_CTE,
+                prominent = crate::services::circle::PROMINENT,
             );
             if let Ok(mut stmt) = conn.prepare(&sql) {
                 let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
@@ -270,7 +283,7 @@ pub fn trip(conn: &Connection, facts: &Facts) -> Story {
             Scene::Flight | Scene::Train | Scene::Road | Scene::Sunset
         )
     }) {
-        scene.title(Some(main), false)
+        scene.title_varied(Some(main), false, facts.seed())
     } else if earlier_years > 0 {
         format!("Back in {main}")
     } else if is_weekend(start.date(), end.date()) {
@@ -400,7 +413,7 @@ pub fn moment(facts: &Facts) -> Story {
             day.to_string()
         }
     } else if let Some(scene) = facts.scene {
-        let base = scene.title(away.as_deref(), at_home);
+        let base = scene.title_varied(away.as_deref(), at_home, facts.seed());
         if people.is_empty() {
             base
         } else {
@@ -468,6 +481,34 @@ pub fn gathering(facts: &Facts) -> Story {
     }
 }
 
+/// Titles shown together that came out the same ("By the sea in Goa"
+/// twice) each say when: "By the sea in Goa, March 2023". If that still
+/// repeats, the day too. `dates[i]` is when `titles[i]` happened.
+pub fn distinguish(titles: &mut [String], dates: &[Option<chrono::NaiveDate>]) {
+    use std::collections::HashMap;
+    let repeats = |titles: &[String]| {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for t in titles {
+            *seen.entry(t.clone()).or_default() += 1;
+        }
+        titles.iter().map(|t| seen[t] > 1).collect::<Vec<bool>>()
+    };
+    let original: Vec<String> = titles.to_vec();
+    for format in ["%B %Y", "%-d %B %Y"] {
+        let again = repeats(titles);
+        for ((t, d), (base, repeated)) in
+            titles.iter_mut().zip(dates).zip(original.iter().zip(again))
+        {
+            if !repeated {
+                continue;
+            }
+            if let Some(d) = d {
+                *t = format!("{base}, {}", d.format(format));
+            }
+        }
+    }
+}
+
 // ---------- Memories ----------
 
 /// "Three years ago today" grows a place or a person when one stands out:
@@ -476,7 +517,10 @@ pub fn looking_back(base: &str, facts: &Facts) -> String {
     if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
         let away = facts.main_away_place().map(|p| p.city.as_str());
         let at_home = facts.main_place().is_some() && away.is_none();
-        return format!("{base}: {}", lower_first(&scene.title(away, at_home)));
+        return format!(
+            "{base}: {}",
+            lower_first(&scene.title_varied(away, at_home, facts.seed()))
+        );
     }
     if let Some(place) = facts.main_away_place() {
         return format!("{base}, in {}", place.city);
@@ -493,7 +537,10 @@ pub fn month_back(month: &str, year: i32, facts: &Facts) -> String {
     if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
         let away = facts.main_away_place().map(|p| p.city.as_str());
         let at_home = facts.main_place().is_some() && away.is_none();
-        return format!("{}, {month} {year}", scene.title(away, at_home));
+        return format!(
+            "{}, {month} {year}",
+            scene.title_varied(away, at_home, facts.seed())
+        );
     }
     if let Some(place) = facts.main_away_place() {
         return format!("{}, {month} {year}", place.city);
@@ -860,14 +907,33 @@ mod tests {
 
         // What the photos show comes first.
         facts.scene = Some(Scene::Beach);
-        assert_eq!(moment(&facts).title, "By the sea in Paris");
+        assert_eq!(moment(&facts).title, "Sand and sea, Paris");
         facts.people = vec![("Meera".into(), 20)];
         facts.scene = Some(Scene::Birthday);
-        assert_eq!(moment(&facts).title, "A birthday in Paris with Meera");
+        assert_eq!(moment(&facts).title, "Cake and candles in Paris with Meera");
 
         facts.start = Some(at(2024, 12, 25, 10));
         facts.end = Some(at(2024, 12, 25, 12));
         assert_eq!(moment(&facts).title, "Christmas Day with Meera");
+    }
+
+    #[test]
+    fn repeated_titles_say_when() {
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day);
+        let mut titles = vec![
+            "By the sea in Goa".to_string(),
+            "By the sea in Goa".to_string(),
+            "Up in the hills".to_string(),
+            "By the sea in Goa".to_string(),
+        ];
+        distinguish(
+            &mut titles,
+            &[d(2023, 3, 4), d(2024, 1, 2), d(2023, 3, 4), d(2023, 3, 9)],
+        );
+        assert_eq!(titles[0], "By the sea in Goa, 4 March 2023");
+        assert_eq!(titles[1], "By the sea in Goa, January 2024");
+        assert_eq!(titles[2], "Up in the hills");
+        assert_eq!(titles[3], "By the sea in Goa, 9 March 2023");
     }
 
     #[test]
@@ -927,7 +993,7 @@ mod tests {
         let e = at(2023, 10, 18, 18);
         let mut facts = trip_facts(vec![place("Dehradun", "India", 12, s)], s, e);
         facts.scene = Some(Scene::Mountains);
-        assert_eq!(trip(&conn, &facts).title, "Up in the hills, Dehradun");
+        assert_eq!(trip(&conn, &facts).title, "Into the hills, Dehradun");
         facts.scene = Some(Scene::Road);
         assert_eq!(trip(&conn, &facts).title, "Autumn in Dehradun");
     }

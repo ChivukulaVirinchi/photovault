@@ -77,10 +77,20 @@ pub(crate) const KNOWN_PEOPLE_CTE: &str = "known AS MATERIALIZED (
     SELECT f.cluster_id FROM faces f
     JOIN photos p ON p.id = f.photo_id
     JOIN face_clusters c ON c.id = f.cluster_id
+    LEFT JOIN person_marks m ON m.cluster_id = f.cluster_id
     WHERE p.is_trashed = FALSE AND f.user_confirmed >= 0
+      AND COALESCE(m.set_aside, 0) = 0
     GROUP BY f.cluster_id
     HAVING MAX(COALESCE(TRIM(c.name), '') != '') = 1
-        OR COUNT(DISTINCT substr(p.date_taken, 1, 10)) >= 3)";
+        OR MAX(COALESCE(m.is_you, 0)) = 1
+        OR COUNT(DISTINCT CASE WHEN (COALESCE(f.user_confirmed, 0) = 1 OR (
+               f.bbox_width * f.bbox_height >= 0.0025
+               AND f.bbox_width * f.bbox_height * 4.0 >= (
+                   SELECT MAX(g.bbox_width * g.bbox_height) FROM faces g
+                    WHERE g.photo_id = f.photo_id AND COALESCE(g.user_confirmed, 0) >= 0)
+               AND NOT (f.sharpness IS NOT NULL AND f.sharpness < 60 AND EXISTS (
+                   SELECT 1 FROM faces g WHERE g.photo_id = f.photo_id AND g.sharpness >= 150))))
+             THEN substr(p.date_taken, 1, 10) END) >= 3)";
 
 /// A suggestion overlapping one the user already decided on (or one still
 /// waiting) by at least this share of the smaller set is the same moment.
@@ -677,10 +687,12 @@ pub fn detect_events(conn: &Connection, trip_photo_ids: &HashSet<i64>) -> Vec<De
                SELECT p.id, p.date_taken, p.location_city,
                       (SELECT f.cluster_id FROM faces f
                        WHERE f.photo_id = p.id AND f.cluster_id IN (SELECT cluster_id FROM known)
+                         AND {prominent}
                        LIMIT 1)
                FROM photos p
                WHERE p.date_taken IS NOT NULL AND p.is_trashed = FALSE
                ORDER BY p.date_taken"#,
+            prominent = crate::services::circle::PROMINENT,
         )) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -848,8 +860,10 @@ pub fn detect_gatherings(
         WHERE p.is_trashed = FALSE
           AND p.date_taken IS NOT NULL
           AND f.cluster_id IN (SELECT cluster_id FROM known)
+          AND {prominent}
         ORDER BY p.date_taken
         "#,
+        prominent = crate::services::circle::PROMINENT,
     )) {
         Ok(s) => s,
         Err(_) => return Vec::new(),

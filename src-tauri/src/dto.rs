@@ -276,6 +276,35 @@ pub struct PersonDto {
     pub photo_count: i64,
     pub representative_face_id: Option<i64>,
     pub representative_thumbnail_path: Option<String>,
+    /// One of your people (see `smriti::services::circle`), rather than
+    /// someone only ever in the background. True where not worked out.
+    #[serde(default = "yes")]
+    pub close: bool,
+    /// The user set them aside: kept out of People, titles and questions.
+    #[serde(default)]
+    pub set_aside: bool,
+    /// The user said this is them.
+    #[serde(default)]
+    pub is_you: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl PersonDto {
+    /// Fill in where this person stands.
+    pub fn with_standing(
+        mut self,
+        standings: &std::collections::HashMap<i64, smriti::services::circle::Standing>,
+    ) -> Self {
+        if let Some(s) = standings.get(&self.id) {
+            self.close = s.close();
+            self.set_aside = s.set_aside;
+            self.is_you = s.is_you;
+        }
+        self
+    }
 }
 
 impl From<FaceClusterRecord> for PersonDto {
@@ -286,6 +315,9 @@ impl From<FaceClusterRecord> for PersonDto {
             photo_count: c.photo_count,
             representative_face_id: c.representative_face_id,
             representative_thumbnail_path: c.face_thumbnail_path,
+            close: true,
+            set_aside: false,
+            is_you: false,
         }
     }
 }
@@ -519,6 +551,10 @@ pub struct SearchPhotoDto {
     pub location_city: Option<String>,
     pub location_country: Option<String>,
     pub thumbnail_path: Option<String>,
+    /// A near-copy (same moment, nearly the same picture) of this earlier
+    /// result: shown folded into it rather than as another tile.
+    #[serde(default)]
+    pub alike_of: Option<i64>,
 }
 
 impl From<SearchResult> for SearchPhotoDto {
@@ -529,6 +565,7 @@ impl From<SearchResult> for SearchPhotoDto {
             location_city: r.location_city,
             location_country: r.location_country,
             thumbnail_path: r.thumbnail_path,
+            alike_of: None,
         }
     }
 }
@@ -570,8 +607,10 @@ impl From<MemoryCard> for MemoryCardDto {
             smriti::services::memories::MemoryKind::SeasonalRecap => "seasonal_recap",
             smriti::services::memories::MemoryKind::PersonStory => "person_story",
             smriti::services::memories::MemoryKind::TogetherStory => "together_story",
+            smriti::services::memories::MemoryKind::Birthday => "birthday",
             smriti::services::memories::MemoryKind::PlaceStory => "place_story",
             smriti::services::memories::MemoryKind::YearRecap => "year_recap",
+            smriti::services::memories::MemoryKind::YearInReview => "year_in_review",
         };
         Self {
             id: m.id,

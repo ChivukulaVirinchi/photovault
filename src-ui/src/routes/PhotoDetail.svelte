@@ -13,6 +13,7 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import { library } from "../lib/api/library";
+  import { events } from "../lib/api/events";
   import ChevronLeft from "lucide-svelte/icons/chevron-left";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import Info from "lucide-svelte/icons/info";
@@ -713,7 +714,10 @@
     };
     window.addEventListener("keydown", onKey, { capture: true });
     document.addEventListener("fullscreenchange", onFullscreenChange);
+    // Names under the photo follow merges, renames and regrouping.
+    const regrouped = events.onPeopleRegrouped(() => { if (mounted) refreshPeople(); });
     return () => {
+      void regrouped.then((stop) => stop());
       window.removeEventListener("keydown", onKey, { capture: true });
       document.removeEventListener("fullscreenchange", onFullscreenChange);
     };

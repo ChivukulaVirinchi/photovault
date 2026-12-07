@@ -364,15 +364,24 @@ pub async fn photos_people_in_photo(
     // get_people_for_photo returns Vec<(cluster_id, name)>. Build minimal PersonDtos
     // — a richer call (`people.get`) can fetch the rest if the UI needs it.
     let pairs = face_repo.get_people_for_photo(args.photo_id)?;
+    // People set aside aren't listed; the photo itself is unchanged.
+    let standings = smriti::services::circle::standings(&db.conn)?;
     Ok(pairs
         .into_iter()
-        .map(|(id, name)| PersonDto {
-            id,
-            name: if name.is_empty() { None } else { Some(name) },
-            photo_count: 0,
-            representative_face_id: None,
-            representative_thumbnail_path: None,
+        .map(|(id, name)| {
+            PersonDto {
+                id,
+                name: if name.is_empty() { None } else { Some(name) },
+                photo_count: 0,
+                representative_face_id: None,
+                representative_thumbnail_path: None,
+                close: true,
+                set_aside: false,
+                is_you: false,
+            }
+            .with_standing(&standings)
         })
+        .filter(|p| !p.set_aside)
         .collect())
 }
 

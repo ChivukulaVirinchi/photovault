@@ -1,0 +1,187 @@
+<script lang="ts">
+  // One question about the user's people at a time, only when the photos
+  // make a strong case, and never asked twice: who the user is, a birthday,
+  // or whether someone often front and centre is one of theirs. Every
+  // answer, including "Not sure", settles it.
+  import { onMount } from "svelte";
+  import { people, type PeopleQuestionDto } from "../api/all";
+  import { commandErrorMessage } from "../api";
+  import { events } from "../api/events";
+  import { toasts } from "../stores/toast.svelte";
+  import { libraryStore } from "../stores/library.svelte";
+  import { thumbUrl } from "../thumbnail";
+
+  let question = $state<PeopleQuestionDto | null>(null);
+  let busy = $state(false);
+  let naming = $state(false);
+  let name = $state("");
+  let mounted = true;
+
+  async function load() {
+    try {
+      const next = await people.question();
+      if (mounted) {
+        question = next;
+        naming = false;
+        name = "";
+      }
+    } catch {
+      // Optional prompt: on failure it simply doesn't appear.
+    }
+  }
+
+  function who(q: PeopleQuestionDto): string {
+    return q.person.name?.trim() || "them";
+  }
+
+  function day(monthDay: string): string {
+    const [m, d] = monthDay.split("-").map(Number);
+    return new Date(2000, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+  }
+
+  async function answer(q: PeopleQuestionDto, value: string) {
+    if (busy) return;
+    busy = true;
+    try {
+      await people.answer(q.kind, q.person.id, value, q.kind === "birthday" ? q.month_day : undefined);
+      if (q.kind === "you" && value === "yes") toasts.success("Got it. Smriti will call you \"you\".");
+      if (q.kind === "know" && value === "aside") {
+        toasts.undoable("Set aside. Their photos stay where they are.", async () => {
+          await people.setAside(q.person.id, false);
+        });
+      }
+      await load();
+    } catch (e) {
+      toasts.error(commandErrorMessage(e));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveName(q: PeopleQuestionDto) {
+    const n = name.trim();
+    if (!n || busy) return;
+    busy = true;
+    try {
+      await people.rename(q.person.id, n);
+      await people.answer("know", q.person.id, "keep");
+      await load();
+    } catch (e) {
+      toasts.error(commandErrorMessage(e));
+    } finally {
+      busy = false;
+    }
+  }
+
+  function src(path: string): string {
+    return thumbUrl(libraryStore.driveRoot, path) ?? "";
+  }
+
+  onMount(() => {
+    void load();
+    const changed = events.onPeopleRegrouped(() => {
+      if (mounted && !busy) void load();
+    });
+    return () => {
+      mounted = false;
+      void changed.then((off) => off());
+    };
+  });
+</script>
+
+{#if question}
+  {@const q = question}
+  {#key `${q.kind}-${q.person.id}`}
+    <section class="ask" aria-label="A question about your people">
+      <a class="faces" href="#/person?id={q.person.id}" title="See their photos">
+        {#each q.faces.slice(0, 4) as f (f)}
+          <img src={src(f)} alt="" />
+        {/each}
+      </a>
+      <div class="body">
+        {#if q.kind === "you"}
+          <h3>Is this you?</h3>
+          <p>This face is front and centre more than anyone's. Knowing which is you lets Smriti say "you" in your memories.</p>
+          <div class="actions">
+            <button class="primary" onclick={() => answer(q, "yes")} disabled={busy}>Yes, that's me</button>
+            <button class="ghost" onclick={() => answer(q, "no")} disabled={busy}>No</button>
+          </div>
+        {:else if q.kind === "birthday"}
+          <h3>Is {day(q.month_day)} {who(q)}'s birthday?</h3>
+          <p>{who(q)} is at the centre of birthday photos on that day in {q.years} different years.</p>
+          <div class="actions">
+            <button class="primary" onclick={() => answer(q, "yes")} disabled={busy}>Yes</button>
+            <button class="ghost" onclick={() => answer(q, "no")} disabled={busy}>No</button>
+          </div>
+        {:else}
+          <h3>Do you know them?</h3>
+          <p>They're front and centre in your photos on {q.days} different days.</p>
+          {#if naming}
+            <form class="actions" onsubmit={(e) => { e.preventDefault(); void saveName(q); }}>
+              <!-- svelte-ignore a11y_autofocus -->
+              <input bind:value={name} placeholder="Their name" autofocus aria-label="Their name" />
+              <button class="primary" type="submit" disabled={busy || !name.trim()}>Save</button>
+              <button class="ghost" type="button" onclick={() => (naming = false)} disabled={busy}>Cancel</button>
+            </form>
+          {:else}
+            <div class="actions">
+              <button class="primary" onclick={() => (naming = true)} disabled={busy}>Name them</button>
+              <button class="ghost" onclick={() => answer(q, "keep")} disabled={busy}>Keep, unnamed</button>
+              <button class="ghost quiet" onclick={() => answer(q, "aside")} disabled={busy}>Not someone I keep up with</button>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    </section>
+  {/key}
+{/if}
+
+<style>
+  .ask {
+    display: flex;
+    align-items: center;
+    gap: var(--s-5);
+    padding: var(--s-4) var(--s-5);
+    margin-bottom: var(--s-5);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--bg-card);
+  }
+  .faces {
+    display: grid;
+    grid-template-columns: repeat(2, 44px);
+    gap: 4px;
+    flex: none;
+  }
+  .faces img {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--bg);
+  }
+  .body { min-width: 0; }
+  h3 {
+    margin: 0 0 4px;
+    font-family: var(--font-story);
+    font-size: var(--t-xl);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  p {
+    margin: 0 0 var(--s-3);
+    color: var(--ink-muted);
+    font-size: var(--t-sm);
+    line-height: 1.5;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    align-items: center;
+  }
+  .quiet { color: var(--ink-muted); }
+  input {
+    min-width: 12rem;
+  }
+</style>

@@ -404,6 +404,31 @@
     finally { if (mounted) actionBusy = false; }
   }
 
+  async function toggleSetAside() {
+    if (!person || actionBusy) return;
+    const aside = !person.set_aside;
+    actionBusy = true;
+    try {
+      await people.setAside(person.id, aside);
+      if (!mounted) return;
+      person = { ...person, set_aside: aside };
+      toasts.info(aside ? "Set aside. Their photos stay where they are" : "Back with your people");
+    } catch (e) { if (mounted) error = commandErrorMessage(e); }
+    finally { if (mounted) actionBusy = false; }
+  }
+
+  async function thisIsMe() {
+    if (!person || actionBusy) return;
+    actionBusy = true;
+    try {
+      await people.setYou(person.id);
+      if (!mounted) return;
+      person = { ...person, is_you: true, set_aside: false };
+      toasts.success("Got it. Smriti will call you \"you\"");
+    } catch (e) { if (mounted) error = commandErrorMessage(e); }
+    finally { if (mounted) actionBusy = false; }
+  }
+
   async function reassignFace(faceId: number) {
     showReassignDialog = faceId;
   }
@@ -472,6 +497,13 @@
           <button class="ghost" onclick={toggleMemories} disabled={actionBusy}>
             {hiddenFromMemories ? "Show in memories" : "Hide from memories"}
           </button>
+          {#if !p.is_you}
+            <button class="ghost" onclick={thisIsMe} disabled={actionBusy}>This is me</button>
+            <button class="ghost" onclick={toggleSetAside} disabled={actionBusy}
+              title="Not someone you keep up with: left out of People, titles and questions. Their photos stay.">
+              {p.set_aside ? "Bring back" : "Set aside"}
+            </button>
+          {/if}
           <button class="danger" onclick={notAPerson} disabled={actionBusy}>Not a person</button>
         {/if}
       {/snippet}

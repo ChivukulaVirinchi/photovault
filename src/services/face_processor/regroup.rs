@@ -635,19 +635,29 @@ pub fn doubtful_faces(conn: &Connection, cluster: i64) -> rusqlite::Result<Vec<i
     Ok(doubtful.into_iter().map(|(_, id)| id).collect())
 }
 
-/// Every person's doubtful faces ([`doubtful_faces`]), the people with the
-/// most doubts first. This is everything worth asking the user about; the
-/// faces that clearly belong are never questions.
+/// Your people's doubtful faces ([`doubtful_faces`]), the people with the
+/// most doubts first. This is everything worth asking the user about: the
+/// faces that clearly belong are never questions, and neither are people
+/// only ever in the background or set aside ([`crate::services::circle`]),
+/// nor faces too small or blurred to judge.
 pub fn all_doubts(conn: &Connection) -> rusqlite::Result<Vec<(i64, Vec<i64>)>> {
-    let clusters: Vec<i64> = {
-        let mut stmt =
-            conn.prepare("SELECT id FROM face_clusters WHERE face_count >= 2 ORDER BY id")?;
+    let clusters = crate::services::circle::close_people(conn)?;
+    let prominent: HashSet<i64> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT f.id FROM faces f
+              WHERE f.cluster_id IS NOT NULL AND COALESCE(f.user_confirmed, 0) = 0
+                AND {}",
+            crate::services::circle::PROMINENT
+        ))?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut out = Vec::new();
     for cluster in clusters {
-        let doubts = doubtful_faces(conn, cluster)?;
+        let doubts: Vec<i64> = doubtful_faces(conn, cluster)?
+            .into_iter()
+            .filter(|f| prominent.contains(f))
+            .collect();
         if !doubts.is_empty() {
             out.push((cluster, doubts));
         }

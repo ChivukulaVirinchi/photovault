@@ -15,6 +15,7 @@ pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(SEMANTIC_REVISION_SQL)?;
     conn.execute_batch(TASTE_SQL)?;
     conn.execute_batch(CURATION_SQL)?;
+    conn.execute_batch(PEOPLE_MARKS_SQL)?;
     tracing::info!("Database schema created successfully");
     Ok(())
 }
@@ -56,6 +57,18 @@ CREATE INDEX IF NOT EXISTS idx_photo_scenes_scene ON photo_scenes(scene);
 CREATE TABLE IF NOT EXISTS cluster_redirects (
     old_id INTEGER PRIMARY KEY,
     new_id INTEGER NOT NULL
+);
+";
+
+/// What the user has told Smriti about people (see `services::circle`):
+/// someone set aside as not part of their life, which person is them, and
+/// birthdays they confirmed ("MM-DD").
+pub(crate) const PEOPLE_MARKS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS person_marks (
+    cluster_id INTEGER PRIMARY KEY,
+    set_aside INTEGER NOT NULL DEFAULT 0,
+    is_you INTEGER NOT NULL DEFAULT 0,
+    birthday TEXT
 );
 ";
 

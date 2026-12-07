@@ -124,6 +124,12 @@ export interface PersonDto {
   photo_count: number;
   representative_face_id: number | null;
   representative_thumbnail_path: string | null;
+  /** One of your people, not someone only ever in the background. */
+  close?: boolean;
+  /** Set aside: kept out of People, titles and questions; photos stay. */
+  set_aside?: boolean;
+  /** The user said this is them. */
+  is_you?: boolean;
 }
 
 export interface AlbumDto {

@@ -7,5 +7,6 @@ expression: dto
   "date_taken": "2024-01-01T12:00:00",
   "location_city": "Paris",
   "location_country": "France",
-  "thumbnail_path": ".photovault/thumbnails/search.jpg"
+  "thumbnail_path": ".photovault/thumbnails/search.jpg",
+  "alike_of": null
 }

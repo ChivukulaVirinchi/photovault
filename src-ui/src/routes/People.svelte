@@ -13,6 +13,7 @@
   import PageHeader from "../lib/components/PageHeader.svelte";
   import AssetSetup from "../lib/components/AssetSetup.svelte";
   import SamePersonCard from "../lib/components/SamePersonCard.svelte";
+  import PeopleQuestionCard from "../lib/components/PeopleQuestionCard.svelte";
   import { assetSetup } from "../lib/stores/assetSetup.svelte";
   import type { PersonDto } from "../lib/api/types";
 
@@ -28,8 +29,26 @@
     return !!c.name?.trim();
   }
 
-  const mainClusters = $derived(clusters.filter((c) => c.photo_count >= 2 || isNamed(c)));
-  const singletons   = $derived(clusters.filter((c) => c.photo_count === 1 && !isNamed(c)));
+  // Your people first (named, you, or front and centre on several days);
+  // people only ever in the background are folded away, and people set
+  // aside are kept apart where they can be brought back.
+  const yours = $derived(
+    clusters
+      .filter((c) => c.close !== false && !c.set_aside && (c.photo_count >= 2 || isNamed(c) || c.is_you))
+      .sort((a, b) => Number(!!b.is_you) - Number(!!a.is_you)),
+  );
+  const others = $derived(clusters.filter((c) => !c.set_aside && !yours.includes(c)));
+  const setAside = $derived(clusters.filter((c) => c.set_aside));
+  let showOthers = $state(false);
+  let showSetAside = $state(false);
+
+  async function bringBack(c: PersonDto) {
+    try {
+      await people.setAside(c.id, false);
+    } catch (e) {
+      toasts.error(commandErrorMessage(e));
+    }
+  }
   let error = $state<string | null>(null);
   let loading = $state(true);
   let pendingPhotos = $state(0);
@@ -285,7 +304,11 @@
     loadPending();
     checkModelUpgrade();
     // A correction elsewhere regrouped people: show the new groups quietly.
-    const regrouped = events.onPeopleRegrouped(() => { if (mounted) void load(true); });
+    const regrouped = events.onPeopleRegrouped(() => {
+      if (!mounted) return;
+      void load(true);
+      void loadPending();
+    });
     return () => {
       void regrouped.then((stop) => stop());
       saveScroll();
@@ -310,7 +333,7 @@
 </script>
 
 <PageHeader title="People">
-  <span class="count mono">{clusters.length.toLocaleString()}{" "}<span class="muted">{clusters.length === 1 ? "person" : "people"}</span></span>
+  <span class="count mono">{yours.length.toLocaleString()}{" "}<span class="muted">{yours.length === 1 ? "person" : "people"}</span></span>
   {#if running && facesJob}
     <span class="run-status mono">
       {facesJob.processed.toLocaleString()}{facesJob.total ? ` / ${facesJob.total.toLocaleString()}` : ""}
@@ -413,11 +436,12 @@
     </div>
   {:else}
     {#if !running}
+      <PeopleQuestionCard />
       <SamePersonCard onchange={() => load(true)} />
     {/if}
-    {#if mainClusters.length > 0}
+    {#if yours.length > 0}
       <div class="grid">
-        {#each mainClusters as c (c.id)}
+        {#each yours as c (c.id)}
           <a class="card" href="#/person?id={c.id}">
             <div class="frame">
               {#if c.representative_thumbnail_path}
@@ -427,41 +451,77 @@
               {/if}
             </div>
             <div class="caption">
-              <strong class="name">{c.name ?? "Unnamed"}</strong>
-              <span class="count mono">{countOf(c.photo_count, "photo")}</span>
+              <strong class="name">{c.name ?? (c.is_you ? "You" : "Unnamed")}</strong>
+              <span class="count mono">{c.is_you && c.name ? "You · " : ""}{countOf(c.photo_count, "photo")}</span>
             </div>
           </a>
         {/each}
       </div>
     {/if}
 
-    {#if singletons.length > 0}
-      <section class="singletons" class:alone={mainClusters.length === 0}>
+    {#if others.length > 0}
+      <section class="singletons" class:alone={yours.length === 0}>
         <header class="singletons-head">
-          <h3 class="singletons-title">
-            Faces seen only once
-            <span class="singletons-count mono">{singletons.length}</span>
-          </h3>
+          <button class="fold" onclick={() => (showOthers = !showOthers)} aria-expanded={showOthers}>
+            <h3 class="singletons-title">
+              Others in your photos
+              <span class="singletons-count mono">{others.length.toLocaleString()}</span>
+            </h3>
+          </button>
           <p class="singletons-hint">
-            Detected in a single photo each. Click any face to name them — or open one and use <em>Merge</em> to join it to a person above.
+            Faces seen once, or only in the background. Open one to name them or join them to someone above.
           </p>
         </header>
-        <div class="singletons-grid">
-          {#each singletons as c (c.id)}
-            <a class="singleton-card" href="#/person?id={c.id}">
-              <div class="singleton-frame">
-                {#if c.representative_thumbnail_path}
-                  <img src={thumbUrl(libraryStore.driveRoot, c.representative_thumbnail_path) ?? ""} alt="" />
-                {:else}
-                  <span class="placeholder small">·</span>
+        {#if showOthers}
+          <div class="singletons-grid">
+            {#each others as c (c.id)}
+              <a class="singleton-card" href="#/person?id={c.id}">
+                <div class="singleton-frame">
+                  {#if c.representative_thumbnail_path}
+                    <img src={thumbUrl(libraryStore.driveRoot, c.representative_thumbnail_path) ?? ""} alt="" />
+                  {:else}
+                    <span class="placeholder small">·</span>
+                  {/if}
+                </div>
+                {#if c.name}
+                  <span class="singleton-name">{c.name}</span>
                 {/if}
+              </a>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+
+    {#if setAside.length > 0}
+      <section class="singletons">
+        <header class="singletons-head">
+          <button class="fold" onclick={() => (showSetAside = !showSetAside)} aria-expanded={showSetAside}>
+            <h3 class="singletons-title">
+              Set aside
+              <span class="singletons-count mono">{setAside.length.toLocaleString()}</span>
+            </h3>
+          </button>
+          <p class="singletons-hint">
+            Left out of People, titles and questions. Their photos are all still here.
+          </p>
+        </header>
+        {#if showSetAside}
+          <div class="singletons-grid">
+            {#each setAside as c (c.id)}
+              <div class="singleton-card">
+                <a class="singleton-frame" href="#/person?id={c.id}">
+                  {#if c.representative_thumbnail_path}
+                    <img src={thumbUrl(libraryStore.driveRoot, c.representative_thumbnail_path) ?? ""} alt="" />
+                  {:else}
+                    <span class="placeholder small">·</span>
+                  {/if}
+                </a>
+                <button class="link-button" onclick={() => bringBack(c)}>Bring back</button>
               </div>
-              {#if c.name}
-                <span class="singleton-name">{c.name}</span>
-              {/if}
-            </a>
-          {/each}
-        </div>
+            {/each}
+          </div>
+        {/if}
       </section>
     {/if}
   {/if}
@@ -643,6 +703,23 @@
     margin-bottom: var(--s-4);
     max-width: 64ch;
   }
+  .fold {
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    color: inherit;
+    text-align: left;
+  }
+  .fold:hover .singletons-title { color: var(--ink); }
+  .link-button {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: var(--t-xs);
+    color: var(--accent);
+    cursor: pointer;
+  }
   .singletons-title {
     font-family: var(--font-display);
     font-size: var(--t-lg);
@@ -666,11 +743,6 @@
     font-size: var(--t-sm);
     line-height: 1.55;
     margin: 0;
-  }
-  .singletons-hint em {
-    font-style: normal;
-    color: var(--ink-soft);
-    font-weight: 500;
   }
   .singletons-grid {
     display: grid;

@@ -7,5 +7,8 @@ expression: dto
   "name": "Asha",
   "photo_count": 88,
   "representative_face_id": 701,
-  "representative_thumbnail_path": ".photovault/faces/701.jpg"
+  "representative_thumbnail_path": ".photovault/faces/701.jpg",
+  "close": true,
+  "set_aside": false,
+  "is_you": false
 }

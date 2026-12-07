@@ -58,6 +58,12 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
         return Ok(Vec::new());
     }
 
+    // Only about your people: a pair of strangers from the background is
+    // not a question worth anyone's time, and a person set aside is settled.
+    let standings = crate::services::circle::standings(conn)?;
+    people.retain(|id, _| standings.get(id).is_none_or(|s| !s.set_aside));
+    let close = |id: &i64| standings.get(id).is_some_and(|s| s.close());
+
     let cannot = repo.get_cannot_merge_map()?;
     let snoozed = snoozed_pairs(conn, now)?;
     let mut photos: HashMap<i64, HashSet<i64>> = HashMap::new();
@@ -86,7 +92,8 @@ pub fn suggestions(conn: &Connection, limit: usize, now: i64) -> SqliteResult<Ve
         for &b in &ids[i + 1..] {
             let (pa, pb) = (&people[&a], &people[&b]);
             // Two lone faces are a coin toss to show and settle little.
-            if pa.faces.max(pb.faces) < 2
+            if !(close(&a) || close(&b))
+                || pa.faces.max(pb.faces) < 2
                 || dot(&pa.centroid, &pb.centroid) < CENTROID_FLOOR
                 || cannot.get(&a).is_some_and(|s| s.contains(&b))
                 || snoozed.contains(&(a, b))

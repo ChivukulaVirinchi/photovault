@@ -10,6 +10,9 @@
   import { trapFocus } from "../actions/trapFocus";
   import X from "lucide-svelte/icons/x";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
+  import Volume2 from "lucide-svelte/icons/volume-2";
+  import VolumeX from "lucide-svelte/icons/volume-x";
+  import { Ambient, soundOn, setSoundOn } from "../ambient";
 
   interface Props {
     memoryId: string;
@@ -40,6 +43,9 @@
   let remaining = 0;
   let chromeTimer: ReturnType<typeof setTimeout> | undefined;
   let mounted = true;
+  // Soft music under the story; the user's on/off choice is remembered.
+  const music = new Ambient();
+  let sound = $state(soundOn());
   const reduceMotion =
     typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -93,7 +99,11 @@
     shown = shown.front === "a" ? { ...shown, b, front: "b" } : { ...shown, a: b, front: "a" };
     void ready(beats[at + 1]);
     void ready(beats[at + 2]);
-    if (b.kind === "end") return;
+    if (b.kind === "end") {
+      music.pause();
+      return;
+    }
+    if (sound && !paused) music.start();
     remaining = b.ms;
     if (!paused) run();
   }
@@ -110,9 +120,19 @@
     if (paused) {
       clearTimeout(timer);
       remaining = Math.max(0, remaining - (performance.now() - beatStarted));
+      music.pause();
     } else {
       run();
+      if (sound) music.start();
     }
+    poke();
+  }
+
+  function toggleSound() {
+    sound = !sound;
+    setSoundOn(sound);
+    if (sound && !paused && beat?.kind !== "end") music.start();
+    else music.pause();
     poke();
   }
 
@@ -134,6 +154,7 @@
     else if (e.key === " ") togglePause();
     else if (e.key === "ArrowRight") void show(at + 1);
     else if (e.key === "ArrowLeft") void show(at - 1);
+    else if (e.key === "m" || e.key === "M") toggleSound();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -177,6 +198,7 @@
       mounted = false;
       clearTimeout(timer);
       clearTimeout(chromeTimer);
+      music.stop();
     };
   });
 </script>
@@ -236,6 +258,10 @@
     </div>
   {/if}
 
+  <button class="sound" onclick={toggleSound} aria-label={sound ? "Turn music off" : "Turn music on"}
+    title={sound ? "Music on (M)" : "Music off (M)"}>
+    {#if sound}<Volume2 size={17} strokeWidth={1.8} />{:else}<VolumeX size={17} strokeWidth={1.8} />{/if}
+  </button>
   <button class="close" onclick={onclose} aria-label="Close story" title="Close (Esc)">
     <X size={18} strokeWidth={1.8} />
   </button>
@@ -368,7 +394,7 @@
   }
   .seg.done { background: rgba(255, 255, 255, 0.85); }
   .seg.now { background: rgba(255, 255, 255, 0.55); }
-  .close {
+  .close, .sound {
     position: absolute;
     top: 8px;
     right: 12px;
@@ -384,7 +410,8 @@
     opacity: 0;
     transition: opacity 250ms var(--ease, ease);
   }
-  .chrome .close { opacity: 1; }
+  .sound { right: 56px; }
+  .chrome .close, .chrome .sound { opacity: 1; }
   .paused-note {
     position: absolute;
     bottom: 22px;

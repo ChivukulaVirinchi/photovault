@@ -24,6 +24,7 @@
   import type { PhotoSummaryDto } from "../lib/api/types";
   import type { MemoryCard } from "../lib/api/all";
   import StoryPlayer from "../lib/components/StoryPlayer.svelte";
+  import { chapters } from "../lib/chapters";
 
   interface Props { id: string }
   let { id }: Props = $props();
@@ -116,6 +117,8 @@
     if (kind === "fallback_window") return "From your library";
     if (kind === "person_story") return "Together over time";
     if (kind === "together_story") return "Side by side";
+    if (kind === "birthday") return "Birthday";
+    if (kind === "year_in_review") return "Your year";
     if (kind === "place_story") return "A place in your story";
     if (kind === "seasonal_recap" || kind === "year_recap") return "A look back";
     return kind
@@ -194,7 +197,9 @@
       const r = await memories.detail(memoryId);
       if (!mounted || seq !== loadSeq) return;
       card = r.card;
-      photos = r.photos;
+      // Told in order: chapters follow time.
+      photos = [...r.photos].sort((a, b) =>
+        (a.date_taken ?? "￿").localeCompare(b.date_taken ?? "￿"));
       browseContext.set(`memory:${memoryId}`, photos.map((p) => p.id));
       void restoreSavedScroll();
     } catch (e) {
@@ -241,8 +246,9 @@
       <button class="ghost icon-action" onclick={hideMemory} disabled={actionBusy} title="Hide this memory" aria-label="Hide this memory">
         <EyeOff size={15} strokeWidth={2} />
       </button>
-      <button class="ghost icon-action" onclick={playStory} disabled={photos.length === 0} title="Play as a story" aria-label="Play this memory as a story">
-        <Play size={15} strokeWidth={2} />
+      <button class="ghost with-icon" onclick={playStory} disabled={photos.length === 0} title="Play as a story, with music" aria-label="Play this memory as a story">
+        <Play size={14} strokeWidth={2} />
+        Play
       </button>
       <button class="ghost with-icon" onclick={() => collage.showBest({ photoIds: photos.map((p) => p.id) })}
         disabled={photos.length < 2 || collage.picking} title="Make a collage">
@@ -265,34 +271,45 @@
 {/if}
 
 <div class="page-scroll" bind:this={scrollEl} use:marqueeSelect={{ getAllIds: () => photos.map((p) => p.id) }}>
-  <div class="pv-photo-grid">
-    {#each photos as p (p.id)}
-      <a
-        class="pv-photo-cell"
-        class:selected={selection.has(p.id)}
-        data-photo-id={p.id}
-        aria-label={photoLabel(p)}
-        data-no-marquee
-        href="#/photo?id={p.id}"
-        use:thumbnailOnVisible={{
-          id: p.id,
-          thumbnailPath: p.thumbnail_path,
-          mediaType: p.media_type,
-          onReady: (path) => patchThumbnail(p.id, path),
-        }}
-        onclick={(e) => onCellClick(e, p.id)}
-      >
-        {#if p.thumbnail_path}
-          <img src={thumbUrl(libraryStore.driveRoot, p.thumbnail_path) ?? ""} alt="" loading="lazy" />
-        {/if}
-        {#if selection.has(p.id)}
-          <span class="check" aria-hidden="true">
-            <Check size={14} strokeWidth={2.5} />
-          </span>
-        {/if}
-      </a>
-    {/each}
-  </div>
+  {#each chapters(photos) as ch, ci (ch.photos[0]?.id ?? ci)}
+    <section class="chapter">
+      {#if ch.heading}
+        <header class="chapter-head">
+          <h2>{ch.heading}</h2>
+          {#if ch.detail}<span class="chapter-detail">{ch.detail}</span>{/if}
+        </header>
+      {/if}
+      <div class="story-grid">
+        {#each ch.photos as p (p.id)}
+          <a
+            class="pv-photo-cell"
+            class:feature={ch.featured.has(p.id)}
+            class:selected={selection.has(p.id)}
+            data-photo-id={p.id}
+            aria-label={photoLabel(p)}
+            data-no-marquee
+            href="#/photo?id={p.id}"
+            use:thumbnailOnVisible={{
+              id: p.id,
+              thumbnailPath: p.thumbnail_path,
+              mediaType: p.media_type,
+              onReady: (path) => patchThumbnail(p.id, path),
+            }}
+            onclick={(e) => onCellClick(e, p.id)}
+          >
+            {#if p.thumbnail_path}
+              <img src={thumbUrl(libraryStore.driveRoot, p.thumbnail_path) ?? ""} alt="" loading="lazy" />
+            {/if}
+            {#if selection.has(p.id)}
+              <span class="check" aria-hidden="true">
+                <Check size={14} strokeWidth={2.5} />
+              </span>
+            {/if}
+          </a>
+        {/each}
+      </div>
+    </section>
+  {/each}
 </div>
 
 {#if selectedVisibleIds.length > 0}
@@ -339,6 +356,36 @@
     flex: 1;
     overflow-y: auto;
     padding: var(--s-5) var(--s-7) var(--s-8);
+  }
+  /* Chapters: where time moves on, a quiet heading, then the photos, the
+     first larger, so a memory reads like pages rather than a contact sheet. */
+  .chapter + .chapter { margin-top: var(--s-7); }
+  .chapter-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-3);
+    margin: 0 0 var(--s-3);
+  }
+  .chapter-head h2 {
+    margin: 0;
+    font-family: var(--font-story);
+    font-size: var(--t-2xl);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .chapter-detail {
+    font-size: var(--t-sm);
+    color: var(--ink-muted);
+  }
+  .story-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    grid-auto-flow: dense;
+    gap: 4px;
+  }
+  .story-grid .feature {
+    grid-column: span 2;
+    grid-row: span 2;
   }
   .pv-photo-cell .check {
     position: absolute;

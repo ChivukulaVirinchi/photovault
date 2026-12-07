@@ -118,7 +118,20 @@
   );
   const MAX_SEARCH_RESULTS = SEARCH_MAX_RESULTS;
   let loadingMore = $state(false);
-  const visiblePhotos = $derived(results?.photos ?? []);
+  // Near-copies (a burst, the same pose taken again) fold into the first
+  // of them, which shows how many more there are; opening it steps
+  // through them all.
+  const foldedInto = $derived.by(() => {
+    const shown = new Set((results?.photos ?? []).map((p) => p.photo_id));
+    const more = new Map<number, number>();
+    for (const p of results?.photos ?? []) {
+      if (p.alike_of != null && shown.has(p.alike_of)) more.set(p.alike_of, (more.get(p.alike_of) ?? 0) + 1);
+    }
+    return more;
+  });
+  const visiblePhotos = $derived(
+    (results?.photos ?? []).filter((p) => p.alike_of == null || !foldedInto.has(p.alike_of)),
+  );
   const visiblePhotoIds = $derived(visiblePhotos.map((p) => p.photo_id));
   const selectedResultIds = $derived(selection.listIn(results?.photo_ids ?? []));
 
@@ -895,6 +908,9 @@
                   <Check size={14} strokeWidth={2.5} />
                 </span>
               {/if}
+              {#if foldedInto.get(p.photo_id)}
+                <span class="alike mono" title="{foldedInto.get(p.photo_id)} more like this">+{foldedInto.get(p.photo_id)}</span>
+              {/if}
             </a>
           {/each}
           {/snippet}
@@ -938,7 +954,23 @@
 {/if}
 
 <style>
-  .search-row { padding: var(--s-4) var(--s-7) 0; position: relative; }
+  /* Room between the bar and the results scrolling beneath it. */
+  .search-row {
+    padding: var(--s-4) var(--s-7) var(--s-4);
+    position: relative;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .alike {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+    font-size: var(--t-xs);
+    pointer-events: none;
+  }
   .suggest {
     position: absolute;
     left: var(--s-7);

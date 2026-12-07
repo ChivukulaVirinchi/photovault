@@ -217,14 +217,21 @@ pub async fn people_list(
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
         (lib.db.clone(), lib.drive_root.clone())
     };
-    let mut clusters = load_clusters_with_thumbnail_paths(db, drive_root, None).await?;
+    let mut clusters = load_clusters_with_thumbnail_paths(db.clone(), drive_root, None).await?;
     if args.named_only {
         clusters.retain(|c| c.name.is_some() && !c.name.as_deref().unwrap_or("").is_empty());
     }
     if let Some(min) = args.min_photos {
         clusters.retain(|c| c.photo_count >= min);
     }
-    Ok(clusters.into_iter().map(Into::into).collect())
+    let standings = {
+        let db = db.lock().await;
+        smriti::services::circle::standings(&db.conn)?
+    };
+    Ok(clusters
+        .into_iter()
+        .map(|c| PersonDto::from(c).with_standing(&standings))
+        .collect())
 }
 
 /// Count of photos with `faces_processed = FALSE`. Drives the
@@ -882,12 +889,213 @@ pub async fn people_get(
         let db = db.lock().await;
         resolve_person(&db.conn, args.id)?
     };
-    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(id)).await?;
+    let clusters = load_clusters_with_thumbnail_paths(db.clone(), drive_root, Some(id)).await?;
     let c = clusters
         .into_iter()
         .find(|c| c.id == id)
         .ok_or_else(|| CommandError::not_found("person", args.id))?;
-    Ok(c.into())
+    let standings = {
+        let db = db.lock().await;
+        smriti::services::circle::standings(&db.conn)?
+    };
+    Ok(PersonDto::from(c).with_standing(&standings))
+}
+
+// ---------- who matters (smriti::services::circle) ----------
+
+#[derive(Debug, Deserialize)]
+pub struct PeopleSetAsideArgs {
+    pub id: i64,
+    pub aside: bool,
+}
+
+/// Set someone aside ("not someone I keep up with"), or bring them back.
+/// Their face is ignored in People, titles and questions; every photo
+/// they're in stays where it is.
+#[tauri::command]
+pub async fn people_set_aside(
+    state: State<'_, AppState>,
+    args: PeopleSetAsideArgs,
+) -> CommandResult<()> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let id = resolve_person(&db.conn, args.id)?;
+    smriti::services::circle::set_aside(&db.conn, id, args.aside)?;
+    smriti::services::circle::mark_asked(&db.conn, &format!("know.{id}"), "answered")?;
+    Ok(())
+}
+
+/// "This is me."
+#[tauri::command]
+pub async fn people_set_you(state: State<'_, AppState>, args: PeopleGetArgs) -> CommandResult<()> {
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let id = resolve_person(&db.conn, args.id)?;
+    smriti::services::circle::set_you(&db.conn, id)?;
+    smriti::services::circle::mark_asked(&db.conn, "you", "answered")?;
+    Ok(())
+}
+
+/// One thing worth asking the user about their people, or nothing.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PeopleQuestionDto {
+    /// "Is this you?"
+    You {
+        person: PersonDto,
+        faces: Vec<String>,
+    },
+    /// "Is 14 March Meera's birthday?"
+    Birthday {
+        person: PersonDto,
+        faces: Vec<String>,
+        month_day: String,
+        years: usize,
+    },
+    /// "Do you know them?" for someone often front and centre, unnamed.
+    Know {
+        person: PersonDto,
+        faces: Vec<String>,
+        days: i64,
+    },
+}
+
+/// The one question worth asking next, most useful first: who the user is
+/// (it shapes every title), then birthdays, then who the regulars are.
+/// Each is asked once; questions only come from a strong case.
+#[tauri::command]
+pub async fn people_question(
+    state: State<'_, AppState>,
+) -> CommandResult<Option<PeopleQuestionDto>> {
+    use smriti::services::{circle, same_person};
+    let (db, drive_root) = {
+        let lib_guard = state.library.read().await;
+        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        (lib.db.clone(), lib.drive_root.clone())
+    };
+    enum Ask {
+        You(i64),
+        Birthday(i64, String, usize),
+        Know(i64, i64),
+    }
+    let (ask, faces) = {
+        let db = db.lock().await;
+        let conn = &db.conn;
+        let ask = if let Some(id) = circle::you_candidate(conn)? {
+            Some(Ask::You(id))
+        } else if let Some(g) = circle::birthday_candidates(conn)?.into_iter().next() {
+            Some(Ask::Birthday(g.person_id, g.month_day, g.years))
+        } else {
+            let mut regulars: Vec<(i64, i64)> = circle::standings(conn)?
+                .into_iter()
+                .filter(|(_, s)| s.close() && !s.named && !s.is_you)
+                .map(|(id, s)| (id, s.prominent_days))
+                .collect();
+            regulars.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let mut next = None;
+            for (id, days) in regulars {
+                if !circle::was_asked(conn, &format!("know.{id}"))? {
+                    next = Some(Ask::Know(id, days));
+                    break;
+                }
+            }
+            next
+        };
+        let Some(ask) = ask else {
+            return Ok(None);
+        };
+        let id = match &ask {
+            Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => *id,
+        };
+        let faces: Vec<String> = same_person::sample_faces(conn, id, 4)?
+            .into_iter()
+            .map(|f| format!(".photovault/faces/{f}.jpg"))
+            .collect();
+        (ask, faces)
+    };
+    let id = match &ask {
+        Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => *id,
+    };
+    let Some(c) = load_clusters_with_thumbnail_paths(db, drive_root, Some(id))
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let person = PersonDto::from(c);
+    Ok(Some(match ask {
+        Ask::You(_) => PeopleQuestionDto::You { person, faces },
+        Ask::Birthday(_, month_day, years) => PeopleQuestionDto::Birthday {
+            person,
+            faces,
+            month_day,
+            years,
+        },
+        Ask::Know(_, days) => PeopleQuestionDto::Know {
+            person,
+            faces,
+            days,
+        },
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PeopleAnswerArgs {
+    /// "you" | "birthday" | "know"
+    pub kind: String,
+    pub id: i64,
+    /// "yes" | "no" (and for "know": "keep" | "aside")
+    pub answer: String,
+    #[serde(default)]
+    pub month_day: Option<String>,
+}
+
+/// The user's answer to a [`people_question`]: never asked again either way.
+#[tauri::command]
+pub async fn people_answer(
+    state: State<'_, AppState>,
+    args: PeopleAnswerArgs,
+) -> CommandResult<()> {
+    use smriti::services::circle;
+    let lib_guard = state.library.read().await;
+    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let conn = &db.conn;
+    let id = resolve_person(conn, args.id)?;
+    let yes = args.answer == "yes";
+    match args.kind.as_str() {
+        "you" => {
+            if yes {
+                circle::set_you(conn, id)?;
+            }
+            circle::mark_asked(conn, "you", &args.answer)?;
+        }
+        "birthday" => {
+            let day = args.month_day.as_deref().unwrap_or_default();
+            let valid = day.len() == 5
+                && chrono::NaiveDate::parse_from_str(&format!("2000-{day}"), "%Y-%m-%d").is_ok();
+            if yes && valid {
+                circle::set_birthday(conn, id, day)?;
+            }
+            circle::mark_asked(conn, &format!("birthday.{id}"), &args.answer)?;
+        }
+        "know" => {
+            if args.answer == "aside" {
+                circle::set_aside(conn, id, true)?;
+            }
+            circle::mark_asked(conn, &format!("know.{id}"), &args.answer)?;
+        }
+        _ => {
+            return Err(CommandError::Validation {
+                field: "kind".into(),
+                reason: "expected \"you\", \"birthday\" or \"know\"".into(),
+            })
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -497,8 +497,10 @@ impl SuggestionSource {
                 MemoryKind::SeasonalRecap => "This month, years ago".into(),
                 MemoryKind::PersonStory => "Through the years".into(),
                 MemoryKind::TogetherStory => "Side by side".into(),
+                MemoryKind::Birthday => "A birthday".into(),
                 MemoryKind::PlaceStory => "A place you keep going back to".into(),
                 MemoryKind::YearRecap => "A year to remember".into(),
+                MemoryKind::YearInReview => "Your year".into(),
             },
             Self::AlbumSuggestion { kind, .. } => with_when(match kind.as_str() {
                 "trip" => "Your trip",
@@ -533,10 +535,12 @@ pub fn suggestions_for_today(
     let dismissed = dismissed_keys(conn)?;
     let day = today.ordinal0() as usize + today.year() as usize * 366;
 
-    // Candidate sources in order of preference. Memories are already
-    // ranked; the other pools rotate by day.
+    // Candidate sources in order of preference; the pools rotate by day.
+    // Today's memories sit right below these suggestions, so they come
+    // last: a collage of the first memory repeated its title and photos
+    // on the same page.
     let mut sources: Vec<(SuggestionSource, String, Vec<i64>)> = Vec::new();
-    let mut memory_sources = memories.iter().map(|card| {
+    let memory_sources = memories.iter().map(|card| {
         (
             SuggestionSource::Memory {
                 id: card.id.clone(),
@@ -546,7 +550,6 @@ pub fn suggestions_for_today(
             card.photo_ids.clone(),
         )
     });
-    sources.extend(memory_sources.next());
     for suggestion in rotate(AlbumSuggestionRepo::new(conn).get_pending()?, day) {
         let ids = suggestion.photo_ids();
         sources.push((
@@ -566,12 +569,12 @@ pub fn suggestions_for_today(
             album_photo_ids(conn, id)?,
         ));
     }
-    sources.extend(memory_sources);
     sources.push((
         SuggestionSource::Favourites,
         "Your favourites".into(),
         favourite_ids(conn)?,
     ));
+    sources.extend(memory_sources);
 
     let mut out = Vec::new();
     let mut used: HashSet<i64> = HashSet::new();
@@ -900,7 +903,7 @@ mod tests {
 
         let suggestions = suggestions_for_today(&conn, today, &memories).unwrap();
         let keys: Vec<String> = suggestions.iter().map(|s| s.source.key()).collect();
-        assert_eq!(keys, vec!["memory:a", "album:1", "memory:b"]);
+        assert_eq!(keys, vec!["album:1", "memory:a", "memory:b"]);
         let mut all: Vec<i64> = suggestions
             .iter()
             .flat_map(|s| s.photo_ids.clone())

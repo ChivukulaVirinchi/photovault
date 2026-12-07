@@ -65,19 +65,66 @@ pub async fn search_query(
             )
             .unwrap_or_default()
         };
-        Ok::<_, CommandError>(SearchService::search_unified_page_with(
-            &conn,
-            &q,
-            &mut semantic,
-            offset,
-            limit,
-        )?)
+        let unified =
+            SearchService::search_unified_page_with(&conn, &q, &mut semantic, offset, limit)?;
+        let mut dto: SearchResultsDto = unified.results.into();
+        mark_alike(&conn, &mut dto.photos);
+        Ok::<_, CommandError>(dto)
     })
     .await
     .map_err(|e| CommandError::Internal {
         message: format!("search worker failed: {e}"),
     })??;
-    Ok(unified.results.into())
+    Ok(unified)
+}
+
+/// Taken within this many seconds of each other...
+const ALIKE_SECONDS: i64 = 120;
+/// ...and this close in perceptual hash: the same picture taken again.
+const ALIKE_BITS: u32 = 10;
+
+/// Mark results that repeat the one before them (a burst, the same pose
+/// taken three times) so the grid shows one tile for them, not five.
+fn mark_alike(conn: &rusqlite::Connection, photos: &mut [crate::dto::SearchPhotoDto]) {
+    if photos.len() < 2 {
+        return;
+    }
+    let mut facts: std::collections::HashMap<i64, (Option<i64>, Option<i64>)> = Default::default();
+    for chunk in photos.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let Ok(mut stmt) = conn.prepare(&format!(
+            "SELECT id, CAST(strftime('%s', date_taken) AS INTEGER), phash FROM photos WHERE id IN ({marks})"
+        )) else {
+            return;
+        };
+        let ids = chunk.iter().map(|p| p.photo_id);
+        let rows: Vec<(i64, Option<i64>, Option<i64>)> = match stmt
+            .query_map(rusqlite::params_from_iter(ids), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            }) {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => return,
+        };
+        for (id, at, hash) in rows {
+            facts.insert(id, (at, hash));
+        }
+    }
+    let mut leader: Option<(i64, i64, i64)> = None;
+    for photo in photos.iter_mut() {
+        let Some(&(Some(at), Some(hash))) = facts.get(&photo.photo_id) else {
+            leader = None;
+            continue;
+        };
+        match leader {
+            Some((id, lat, lhash))
+                if (at - lat).abs() <= ALIKE_SECONDS
+                    && ((hash ^ lhash) as u64).count_ones() <= ALIKE_BITS =>
+            {
+                photo.alike_of = Some(id);
+            }
+            _ => leader = Some((photo.photo_id, at, hash)),
+        }
+    }
 }
 
 fn should_try_semantic(q: &str) -> bool {

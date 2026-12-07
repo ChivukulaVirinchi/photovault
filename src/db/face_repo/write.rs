@@ -252,6 +252,7 @@ impl<'a> FaceRepo<'a> {
         // Anything still holding the old id (an open page, a list) finds
         // the person where they went.
         Self::redirect_tx(&tx, source_id, target_id)?;
+        crate::services::circle::carry_marks_tx(&tx, source_id, target_id)?;
 
         tx.commit()?;
         Ok(Some(MergeReceipt {

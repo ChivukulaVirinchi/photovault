@@ -98,6 +98,10 @@ pub enum MemoryKind {
     /// Two people who keep turning up together, year after year, named or
     /// not: siblings, a couple, best friends.
     TogetherStory,
+    /// A confirmed birthday (see `circle`): the person across the years.
+    Birthday,
+    /// In December (and the first days of January): the year, month by month.
+    YearInReview,
     PlaceStory,
     /// Ultimate fallback: surfaces "X years ago" with photos from a prior
     /// year when no other generator produced anything. Guarantees a sparse
@@ -218,6 +222,8 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
     {
         all.push(pair);
     }
+    all.extend(birthday_story(conn, today).map_err(|e| format!("Birthday query failed: {e}"))?);
+    all.extend(year_in_review(conn, today).map_err(|e| format!("Year in review failed: {e}"))?);
     if let Some(place) =
         place_story(conn, today).map_err(|e| format!("PlaceStory query failed: {e}"))?
     {
@@ -260,6 +266,13 @@ pub fn generate_for_today(conn: &Connection, today: NaiveDate) -> Result<Vec<Mem
         crate::services::album_suggestions::home(conn).map(|(city, country, _, _)| (city, country));
     for memory in &mut all {
         retitle(conn, memory, today, &home);
+    }
+    // Two cards with the same title each say when.
+    let dates: Vec<Option<NaiveDate>> = all.iter().map(|m| first_day(conn, &m.photo_ids)).collect();
+    let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
+    story::distinguish(&mut titles, &dates);
+    for (m, t) in all.iter_mut().zip(titles) {
+        m.title = t;
     }
 
     let focus = hero_focus(conn, &all).map_err(|e| format!("Cover focus failed: {e}"))?;
@@ -349,7 +362,11 @@ fn retitle(
             story::month_back(story::month_name(today.month()), memory.year, &facts())
         }
         MemoryKind::YearRecap => story::year_back(memory.year, &facts()),
-        MemoryKind::PersonStory | MemoryKind::TogetherStory | MemoryKind::PlaceStory => return,
+        MemoryKind::PersonStory
+        | MemoryKind::TogetherStory
+        | MemoryKind::PlaceStory
+        | MemoryKind::Birthday
+        | MemoryKind::YearInReview => return,
     };
 }
 
@@ -391,7 +408,10 @@ fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
              || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)
              || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')
              || '|' || (SELECT count(*) FROM photo_quality)
-             || '|' || (SELECT count(*) FROM photo_scenes)"#,
+             || '|' || (SELECT count(*) FROM photo_scenes)
+             || '|' || (SELECT ifnull(group_concat(cluster_id || ':' || set_aside || is_you
+                                                   || ifnull(birthday, '')), '')
+                        FROM person_marks)"#,
         [],
         |row| row.get(0),
     )?;
@@ -441,8 +461,10 @@ fn memory_id(kind: MemoryKind, year: i32, today: NaiveDate) -> MemoryId {
             MemoryKind::SeasonalRecap => "sr",
             MemoryKind::PersonStory => "person",
             MemoryKind::TogetherStory => "together",
+            MemoryKind::Birthday => "birthday",
             MemoryKind::PlaceStory => "place",
             MemoryKind::YearRecap => "yr",
+            MemoryKind::YearInReview => "review",
         },
         year,
         today.month(),
@@ -687,7 +709,7 @@ fn seasonal_recap(
 /// three separate years keeps this personal without turning every face cluster
 /// into a card.
 fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memory>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         r#"
         WITH appearances AS (
             SELECT DISTINCT f.cluster_id, fc.name, p.id AS photo_id,
@@ -703,6 +725,9 @@ fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memo
               AND p.date_taken IS NOT NULL
               AND fc.name IS NOT NULL AND TRIM(fc.name) != ''
               AND mb.id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM person_marks pm
+                              WHERE pm.cluster_id = f.cluster_id AND pm.set_aside = 1)
+              AND {prominent}
         ),
         ranked AS (
             SELECT *,
@@ -721,7 +746,8 @@ fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memo
         ORDER BY year_count DESC, photo_count DESC, name
         LIMIT 24
         "#,
-    )?;
+        prominent = crate::services::circle::PROMINENT,
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -744,7 +770,11 @@ fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memo
             today.ordinal()
         ),
         kind: MemoryKind::PersonStory,
-        title: format!("{name}, through the years"),
+        title: if crate::services::circle::you(conn)? == Some(*cluster_id) {
+            "You, through the years".to_string()
+        } else {
+            format!("{name}, through the years")
+        },
         photo_ids: parse_ids(ids),
         hero_photo_id: 0,
         hero_thumbnail_path: None,
@@ -761,8 +791,105 @@ fn person_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memo
 /// faces at most), in at least three different years. Names aren't needed:
 /// faces are enough to see that two people keep turning up side by side.
 /// One pair a day, rotating, the pairs with the most years first.
+/// Through December and the first week of January, the year that's ending:
+/// its best photos, which the memory page shows month by month.
+fn year_in_review(conn: &Connection, today: NaiveDate) -> SqliteResult<Vec<Memory>> {
+    let year = match (today.month(), today.day()) {
+        (12, _) => today.year(),
+        (1, d) if d <= 7 => today.year() - 1,
+        _ => return Ok(Vec::new()),
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM photos p
+          WHERE is_trashed = FALSE AND {NOT_SCREENSHOT}
+            AND date_taken >= ?1 AND date_taken < ?2
+          ORDER BY date_taken"
+    ))?;
+    let ids: Vec<i64> = stmt
+        .query_map(
+            params![format!("{year}-01-01"), format!("{}-01-01", year + 1)],
+            |r| r.get(0),
+        )?
+        .collect::<SqliteResult<_>>()?;
+    // A year worth looking back on: photos in at least four months.
+    let months: HashSet<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT substr(date_taken, 1, 7) FROM photos
+              WHERE is_trashed = FALSE AND date_taken >= ?1 AND date_taken < ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![format!("{year}-01-01"), format!("{}-01-01", year + 1)],
+            |r| r.get(0),
+        )?;
+        rows.collect::<SqliteResult<_>>()?
+    };
+    if ids.len() < MIN_GOOD_PHOTOS * 4 || months.len() < 4 {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Memory {
+        id: memory_id(MemoryKind::YearInReview, year, today),
+        kind: MemoryKind::YearInReview,
+        title: format!("Your {year}"),
+        photo_ids: ids,
+        hero_photo_id: 0,
+        hero_thumbnail_path: None,
+        score: 0.0,
+        year,
+        has_faces: true,
+        favorites: 0,
+        named_person: false,
+        hide_key: String::new(),
+    }])
+}
+
+/// On a birthday the user confirmed, that person across the years: the
+/// photos they're front and centre in, the best of which curation keeps.
+fn birthday_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Vec<Memory>> {
+    let mut out = Vec::new();
+    let you = crate::services::circle::you(conn)?;
+    for (cluster, name) in
+        crate::services::circle::birthdays_on(conn, &today.format("%m-%d").to_string())?
+    {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT p.id, CAST(strftime('%Y', p.date_taken) AS INTEGER)
+               FROM faces f JOIN photos p ON p.id = f.photo_id
+              WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE AND p.date_taken IS NOT NULL
+                AND COALESCE(f.user_confirmed, 0) >= 0 AND {}
+              ORDER BY p.is_favorite DESC, p.date_taken DESC
+              LIMIT 400",
+            crate::services::circle::PROMINENT
+        ))?;
+        let rows: Vec<(i64, i32)> = stmt
+            .query_map([cluster], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<SqliteResult<_>>()?;
+        if rows.len() < MIN_GOOD_PHOTOS {
+            continue;
+        }
+        let year = rows.iter().map(|r| r.1).min().unwrap_or(today.year());
+        out.push(Memory {
+            id: format!("birthday-{cluster}-{}-{:03}", today.year(), today.ordinal()),
+            kind: MemoryKind::Birthday,
+            title: if you == Some(cluster) {
+                "Happy birthday to you".to_string()
+            } else {
+                format!("Happy birthday, {name}")
+            },
+            photo_ids: rows.into_iter().map(|r| r.0).collect(),
+            hero_photo_id: 0,
+            hero_thumbnail_path: None,
+            score: 0.0,
+            year,
+            has_faces: true,
+            favorites: 0,
+            named_person: true,
+            hide_key: String::new(),
+        });
+    }
+    Ok(out)
+}
+
 fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Memory>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         r#"
         WITH people AS (
             SELECT DISTINCT f.photo_id, f.cluster_id,
@@ -777,6 +904,9 @@ fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Me
               AND fc.face_count >= 5
               AND NOT EXISTS (SELECT 1 FROM memory_blocks mb
                               WHERE mb.kind = 'person' AND mb.target_key = CAST(f.cluster_id AS TEXT))
+              AND NOT EXISTS (SELECT 1 FROM person_marks pm
+                              WHERE pm.cluster_id = f.cluster_id AND pm.set_aside = 1)
+              AND {prominent}
               AND (SELECT COUNT(*) FROM faces g
                    WHERE g.photo_id = p.id AND g.user_confirmed >= 0 AND g.cluster_id IS NOT NULL) <= 3
         ),
@@ -799,6 +929,8 @@ fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Me
         ORDER BY year_count DESC, photo_count DESC, ca, cb
         LIMIT 12
         "#,
+        prominent = crate::services::circle::PROMINENT,
+    ),
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -825,6 +957,13 @@ fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Me
     };
     let (name_a, name_b) = (name(*a)?, name(*b)?);
     let named_person = name_a.is_some() || name_b.is_some();
+    // Told which person is them, the user is "you", never their own name.
+    let you = crate::services::circle::you(conn)?;
+    let (name_a, name_b) = match you {
+        Some(y) if y == *a => (Some("You".to_string()), name_b),
+        Some(y) if y == *b => (Some("You".to_string()), name_a),
+        _ => (name_a, name_b),
+    };
     let title = match (name_a, name_b) {
         (Some(x), Some(y)) => format!("{x} and {y}, through the years"),
         (Some(x), None) | (None, Some(x)) => format!("{x} and a familiar face, over the years"),
@@ -1244,9 +1383,13 @@ fn hide_key(memory: &Memory, main_day: Option<&str>) -> String {
             None => format!("year:{}", memory.year),
         },
         MemoryKind::YearRecap => format!("year:{}", memory.year),
+        MemoryKind::YearInReview => format!("review:{}", memory.year),
         // "person-<cluster>-<year>-<day>" / "together-<a>_<b>-<year>-<day>" /
         // "place-<hash>-<year>-<day>".
-        MemoryKind::PersonStory | MemoryKind::TogetherStory | MemoryKind::PlaceStory => memory
+        MemoryKind::PersonStory
+        | MemoryKind::TogetherStory
+        | MemoryKind::PlaceStory
+        | MemoryKind::Birthday => memory
             .id
             .rsplitn(3, '-')
             .nth(2)
@@ -1310,6 +1453,10 @@ fn rank(
             MemoryKind::PersonStory | MemoryKind::PlaceStory => 1.8,
             // The kind people stop scrolling for.
             MemoryKind::TogetherStory => 2.0,
+            // Today is the day: nothing else comes first.
+            MemoryKind::Birthday => 4.0,
+            // The season for it.
+            MemoryKind::YearInReview => 3.0,
             _ => 1.0,
         };
         let less = if hidden_of(kind_prefix(m.kind)) >= HIDDEN_BEFORE_LESS {
@@ -1344,14 +1491,33 @@ fn rank(
     }
 }
 
+/// The day the earliest of `ids` was taken.
+fn first_day(conn: &Connection, ids: &[i64]) -> Option<NaiveDate> {
+    let marks = vec!["?"; ids.len().min(500)].join(",");
+    if marks.is_empty() {
+        return None;
+    }
+    let day: Option<String> = conn
+        .query_row(
+            &format!("SELECT substr(MIN(date_taken), 1, 10) FROM photos WHERE id IN ({marks})"),
+            rusqlite::params_from_iter(ids.iter().take(500)),
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    day.and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+}
+
 /// The [`hide_key`] prefix memories of this kind are hidden under.
 fn kind_prefix(kind: MemoryKind) -> &'static str {
     match kind {
         MemoryKind::OnThisDay | MemoryKind::FallbackWindow => "day:",
         MemoryKind::SeasonalRecap => "month:",
         MemoryKind::YearRecap => "year:",
+        MemoryKind::YearInReview => "review:",
         MemoryKind::PersonStory => "person:",
         MemoryKind::TogetherStory => "together:",
+        MemoryKind::Birthday => "birthday:",
         MemoryKind::PlaceStory => "place:",
     }
 }
@@ -1370,7 +1536,11 @@ fn load_person_blocks(conn: &Connection) -> SqliteResult<HashSet<i64>> {
     Ok(out)
 }
 
-/// Drop memories where > 50% of photos contain a face in a blocked cluster.
+/// Keep people hidden from memories out of them, without losing photos of
+/// everyone else. A photo is *about* a hidden person when they're
+/// prominent in it ([`circle::PROMINENT`]) and nobody else is: a cousin at
+/// the edge of a family photo doesn't make it theirs. Photos about them
+/// leave every memory; a memory left mostly without its photos goes.
 fn filter_blocked(
     conn: &Connection,
     memories: &mut Vec<Memory>,
@@ -1380,32 +1550,36 @@ fn filter_blocked(
         return Ok(());
     }
 
-    // Collect all photo ids.
     let mut all_ids: HashSet<i64> = HashSet::new();
     for m in memories.iter() {
         all_ids.extend(m.photo_ids.iter().copied());
     }
     let ids_list: Vec<String> = all_ids.iter().map(|i| i.to_string()).collect();
     let blocks_list: Vec<String> = blocks.iter().map(|i| i.to_string()).collect();
+    let blocked = blocks_list.join(",");
 
     let sql = format!(
-        "SELECT DISTINCT photo_id FROM faces
-         WHERE cluster_id IN ({}) AND photo_id IN ({})",
-        blocks_list.join(","),
-        ids_list.join(",")
+        "SELECT DISTINCT f.photo_id FROM faces f
+          WHERE f.cluster_id IN ({blocked}) AND f.photo_id IN ({ids})
+            AND COALESCE(f.user_confirmed, 0) >= 0 AND {prominent}
+            AND NOT EXISTS (
+                SELECT 1 FROM faces o
+                 WHERE o.photo_id = f.photo_id AND o.id != f.id
+                   AND o.cluster_id IS NOT NULL AND o.cluster_id NOT IN ({blocked})
+                   AND COALESCE(o.user_confirmed, 0) >= 0
+                   AND o.bbox_width * o.bbox_height * 4.0 >= f.bbox_width * f.bbox_height)",
+        ids = ids_list.join(","),
+        prominent = crate::services::circle::PROMINENT,
     );
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-    let blocked_photos: HashSet<i64> = rows.collect::<SqliteResult<HashSet<_>>>()?;
+    let about_them: HashSet<i64> = rows.collect::<SqliteResult<HashSet<_>>>()?;
 
-    memories.retain(|m| {
-        let blocked_count = m
-            .photo_ids
-            .iter()
-            .filter(|id| blocked_photos.contains(id))
-            .count();
-        blocked_count * 2 <= m.photo_ids.len() // keep if blocked photos are not majority
+    memories.retain_mut(|m| {
+        let before = m.photo_ids.len();
+        m.photo_ids.retain(|id| !about_them.contains(id));
+        !m.photo_ids.is_empty() && m.photo_ids.len() * 2 >= before
     });
 
     Ok(())
@@ -1901,5 +2075,48 @@ mod tests {
         )
         .unwrap();
         assert!(together_story(&conn, today).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_hidden_person_takes_only_their_own_photos_out() {
+        let conn = fresh_db();
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id, name) VALUES (1, 'Me'), (2, 'Uncle');
+             INSERT INTO memory_blocks (kind, target_key) VALUES ('person', '2');",
+        )
+        .unwrap();
+        let face = |photo: i64, cluster: i64, side: f64| {
+            conn.execute(
+                "INSERT INTO faces (photo_id, bbox_x, bbox_y, bbox_width, bbox_height, confidence, embedding, cluster_id)
+                 VALUES (?1, 0.1, 0.1, ?3, ?3, 0.9, zeroblob(16), ?2)",
+                params![photo, cluster, side],
+            )
+            .unwrap();
+        };
+        for id in 1..=6 {
+            insert_photo(&conn, id, "2022-04-15 10:00:00");
+        }
+        face(1, 2, 0.3); // a portrait of him
+        face(2, 2, 0.3); // and another
+        face(3, 1, 0.3); // the family photo: him too, but not his photo
+        face(3, 2, 0.25);
+        face(4, 1, 0.3); // him far behind
+        face(4, 2, 0.03);
+        let mut memories = vec![Memory {
+            id: "m".into(),
+            kind: MemoryKind::OnThisDay,
+            title: "t".into(),
+            photo_ids: (1..=6).collect(),
+            hero_photo_id: 0,
+            hero_thumbnail_path: None,
+            score: 0.0,
+            year: 2022,
+            has_faces: true,
+            favorites: 0,
+            named_person: true,
+            hide_key: String::new(),
+        }];
+        filter_blocked(&conn, &mut memories, &HashSet::from([2])).unwrap();
+        assert_eq!(memories[0].photo_ids, vec![3, 4, 5, 6]);
     }
 }

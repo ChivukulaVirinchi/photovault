@@ -108,41 +108,52 @@ impl Scene {
     /// A title for a moment with this scene, at `place` when known (a city
     /// away from home), or at home.
     pub fn title(self, place: Option<&str>, at_home: bool) -> String {
+        self.title_varied(place, at_home, 0)
+    }
+
+    /// [`Scene::title`] in one of a few phrasings, chosen by `seed` (stable
+    /// for a moment, so its title doesn't change between visits). Ten days
+    /// at the beach shouldn't all be "By the sea".
+    pub fn title_varied(self, place: Option<&str>, at_home: bool, seed: u64) -> String {
+        let pick = |options: &[&'static str]| options[(seed % options.len() as u64) as usize];
         let at = |base: &str| match place {
             Some(city) => format!("{base} in {city}"),
             None if at_home && self.is_occasion() => format!("{base} at home"),
             None => base.to_string(),
         };
+        let comma = |base: &str| match place {
+            Some(city) => format!("{base}, {city}"),
+            None => base.to_string(),
+        };
         match self {
-            Scene::Birthday => at("A birthday"),
-            Scene::Wedding => at("A wedding"),
-            Scene::Festival => at("Festival days"),
-            Scene::Temple => at("At the temple"),
-            Scene::Beach => match place {
-                Some(city) => format!("By the sea in {city}"),
-                None => "By the sea".into(),
+            Scene::Birthday => at(pick(&["A birthday", "Cake and candles"])),
+            Scene::Wedding => at(pick(&["A wedding", "Wedding days"])),
+            Scene::Festival => at(pick(&["Festival days", "Lights and celebrations"])),
+            Scene::Temple => at(pick(&["At the temple", "A temple visit"])),
+            Scene::Beach => match (pick(&["sea", "sand", "beach"]), place) {
+                ("sea", Some(city)) => format!("By the sea in {city}"),
+                ("sea", None) => "By the sea".into(),
+                ("sand", _) => comma("Sand and sea"),
+                _ => comma("A day at the beach"),
             },
-            Scene::Mountains => match place {
-                Some(city) => format!("Up in the hills, {city}"),
-                None => "Up in the hills".into(),
-            },
-            Scene::Waterfall => at("By the water"),
-            Scene::Snow => at("Snow days"),
-            Scene::Stage => at("A night at the show"),
-            Scene::Sports => at("Match day"),
-            Scene::Graduation => at("A big day"),
-            Scene::Feast => at("A feast"),
-            Scene::Park => at("A day in the park"),
+            Scene::Mountains => comma(pick(&["Up in the hills", "Into the hills", "Mountain air"])),
+            Scene::Waterfall => at(pick(&["By the water", "By the falls"])),
+            Scene::Snow => at(pick(&["Snow days", "In the snow"])),
+            Scene::Stage => at(pick(&["A night at the show", "Lights, stage, music"])),
+            Scene::Sports => at(pick(&["Match day", "Game day"])),
+            Scene::Graduation => at(pick(&["A big day", "Graduation day"])),
+            Scene::Feast => at(pick(&["A feast", "Around the table"])),
+            Scene::Park => at(pick(&["A day in the park", "Out in the park"])),
             Scene::Flight => match place {
                 Some(city) => format!("Flying to {city}"),
                 None => "Up in the air".into(),
             },
-            Scene::Train => "On the train".into(),
-            Scene::Road => "On the road".into(),
-            Scene::Sunset => at("Sunset"),
+            Scene::Train => pick(&["On the train", "Window seat"]).into(),
+            Scene::Road => pick(&["On the road", "Road trip"]).into(),
+            Scene::Sunset => at(pick(&["Sunset", "Golden hour"])),
             Scene::NightLights => match place {
-                Some(city) => format!("{city} by night"),
-                None => "A night out".into(),
+                Some(city) => format!("{city} {}", pick(&["by night", "after dark"])),
+                None => pick(&["A night out", "Out after dark"]).into(),
             },
             Scene::Zoo => at("A day at the zoo"),
             Scene::Museum => at("A museum day"),

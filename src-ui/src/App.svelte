@@ -26,6 +26,8 @@
   import { assistantStore } from "./lib/stores/assistant.svelte";
   import { assetSetup } from "./lib/stores/assetSetup.svelte";
   import { library } from "./lib/api/library";
+  import { events } from "./lib/api/events";
+  import { dataRevision } from "./lib/stores/dataRevision.svelte";
   import SmartSetupDialog from "./lib/components/SmartSetupDialog.svelte";
 
   const loadPeople = () => import("./routes/People.svelte");
@@ -193,8 +195,15 @@
       .catch((e) => console.warn("drive subscription failed", e));
     assetSetup.install().then((stop) => { if (disposed) stop(); else stopSetup = stop; })
       .catch((e) => console.warn("asset setup subscription failed", e));
+    // People regrouped in the background: names in memories, albums and
+    // search answers may have moved, so cached screens refresh.
+    let stopPeople: (() => void) | undefined;
+    events.onPeopleRegrouped(() => dataRevision.bump())
+      .then((stop) => { if (disposed) stop(); else stopPeople = stop; })
+      .catch((e) => console.warn("people subscription failed", e));
     return () => {
       disposed = true;
+      stopPeople?.();
       stopDrive?.();
       stopSetup?.();
       stopReconcile?.();

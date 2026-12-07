@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { call } from "./index";
 import { dataRevision } from "../stores/dataRevision.svelte";
+import { peopleChanged } from "./events";
 import type {
   AlbumDto,
   AlbumSuggestionDto,
@@ -21,7 +22,20 @@ const mutate = async <T>(request: Promise<T>): Promise<T> => {
   return value;
 };
 
+/** A change to people: everything showing people hears of it at once. */
+const changesPeople = async <T>(request: Promise<T>): Promise<T> => {
+  const value = await mutate(request);
+  peopleChanged();
+  return value;
+};
+
 // ---------- people ----------
+/** Something worth asking about the user's people, asked once. */
+export type PeopleQuestionDto =
+  | { kind: "you"; person: PersonDto; faces: string[] }
+  | { kind: "birthday"; person: PersonDto; faces: string[]; month_day: string; years: number }
+  | { kind: "know"; person: PersonDto; faces: string[]; days: number };
+
 /** What `people.unmerge` needs to undo a merge. */
 export interface MergeUndo {
   source_id: number;
@@ -41,28 +55,38 @@ export const people = {
   get: (id: number) => call<PersonDto>("people_get", { id }),
   photoIds: (id: number) => call<number[]>("people_photo_ids", { id }),
   rename: (id: number, name: string | null) =>
-    mutate(call<PersonDto>("people_rename", { id, name })),
+    changesPeople(call<PersonDto>("people_rename", { id, name })),
   merge: (sourceId: number, targetId: number) =>
-    mutate(call<{ person: PersonDto; undo: MergeUndo }>("people_merge", {
+    changesPeople(call<{ person: PersonDto; undo: MergeUndo }>("people_merge", {
       source_id: sourceId,
       target_id: targetId,
     })),
   /// Undo a merge; the two are then never merged again.
-  unmerge: (undo: MergeUndo) => mutate(call<null>("people_unmerge", undo)),
+  unmerge: (undo: MergeUndo) => changesPeople(call<null>("people_unmerge", undo)),
   /// Delete a cluster — "not a real person." Its faces are never regrouped.
-  delete: (id: number) => mutate(call<null>("people_delete", { id })),
+  delete: (id: number) => changesPeople(call<null>("people_delete", { id })),
+  /// Set someone aside (not someone the user keeps up with), or bring
+  /// them back. Their photos stay everywhere.
+  setAside: (id: number, aside: boolean) =>
+    changesPeople(call<null>("people_set_aside", { id, aside })),
+  /// "This is me."
+  setYou: (id: number) => changesPeople(call<null>("people_set_you", { id })),
+  /// The one question worth asking about people next, if any.
+  question: () => call<PeopleQuestionDto | null>("people_question"),
+  answer: (kind: PeopleQuestionDto["kind"], id: number, answer: string, monthDay?: string) =>
+    changesPeople(call<null>("people_answer", { kind, id, answer, month_day: monthDay ?? null })),
   /// Whether this person is kept out of Memories; pass `hidden` to change it.
   memoriesHidden: (id: number, hidden?: boolean) =>
-    mutate(call<boolean>("people_memories_hidden", { id, hidden: hidden ?? null })),
+    changesPeople(call<boolean>("people_memories_hidden", { id, hidden: hidden ?? null })),
   startProcessing: (librarySessionId?: number) => call<JobIdDto>("people_start_processing", { library_session_id: librarySessionId }),
   resetAll: () =>
-    mutate(call<{
+    changesPeople(call<{
       photos_reflagged: number;
       clusters_dropped: number;
       faces_dropped: number;
     }>("people_reset_all")),
   resetClusters: () =>
-    mutate(call<{
+    changesPeople(call<{
       photos_reflagged: number;
       clusters_dropped: number;
       faces_dropped: number;
@@ -96,29 +120,29 @@ export const people = {
     }),
   // Face decisions return a token `faceUndo` takes back within the session.
   faceConfirm: (faceId: number) =>
-    mutate(call<string>("people_face_confirm", { face_id: faceId })),
+    changesPeople(call<string>("people_face_confirm", { face_id: faceId })),
   faceConfirmToCluster: (faceId: number, clusterId: number) =>
-    mutate(call<string>("people_face_confirm_to_cluster", {
+    changesPeople(call<string>("people_face_confirm_to_cluster", {
       face_id: faceId,
       cluster_id: clusterId,
     })),
   /// "Not a face": the detection is set aside for good.
   faceIgnore: (faceId: number) =>
-    mutate(call<string>("people_face_ignore", { face_id: faceId })),
+    changesPeople(call<string>("people_face_ignore", { face_id: faceId })),
   /// "Not sure" in review: the face stops coming up.
-  faceSkip: (faceId: number) => call<string>("people_face_skip", { face_id: faceId }),
+  faceSkip: (faceId: number) => changesPeople(call<string>("people_face_skip", { face_id: faceId })),
   faceReject: (faceId: number, notClusterId?: number) =>
-    mutate(call<string>("people_face_reject", {
+    changesPeople(call<string>("people_face_reject", {
       face_id: faceId,
       not_cluster_id: notClusterId ?? null,
     })),
   faceReassign: (faceId: number, targetClusterId: number) =>
-    mutate(call<string>("people_face_reassign", {
+    changesPeople(call<string>("people_face_reassign", {
       face_id: faceId,
       target_cluster_id: targetClusterId,
     })),
   /// Take back a face decision; refused if the face changed since.
-  faceUndo: (token: string) => mutate(call<null>("people_face_undo", { token })),
+  faceUndo: (token: string) => changesPeople(call<null>("people_face_undo", { token })),
   faceSuggestClusters: (faceId: number, topK?: number) =>
     call<ClusterSuggestionDto[]>("people_face_suggest_clusters", {
       face_id: faceId,
@@ -134,20 +158,20 @@ export const people = {
     call<PhotoFaceDto[]>("people_photo_faces", { photo_id: photoId }),
   /// Mark a face the detector missed; `bbox` is normalised [x, y, w, h].
   faceAdd: (photoId: number, bbox: [number, number, number, number], personId: number | null) =>
-    mutate(call<PhotoFaceDto>("people_face_add", {
+    changesPeople(call<PhotoFaceDto>("people_face_add", {
       photo_id: photoId,
       bbox,
       person_id: personId,
     })),
   /// Undo `faceAdd`.
   faceRemoveAdded: (faceId: number) =>
-    mutate(call<null>("people_face_remove_added", { face_id: faceId })),
+    changesPeople(call<null>("people_face_remove_added", { face_id: faceId })),
   /// Pairs of people who are probably one person.
   samePerson: (limit = 3) =>
     call<SamePersonDto[]>("people_same_person_suggestions", { limit }),
   /// "Not now" or "Never" for a pair; "Same person" is `merge`.
   samePersonDecide: (a: number, b: number, decision: "not_now" | "never") =>
-    mutate(call<null>("people_same_person_decide", { a, b, decision })),
+    changesPeople(call<null>("people_same_person_decide", { a, b, decision })),
   /// Re-save soft (old 80 px) crops among these faces at full size, in the
   /// background; they look sharp from the next view.
   sharpenFaces: (faceIds: number[]) =>
@@ -352,6 +376,8 @@ export interface SearchResults {
     location_city: string | null;
     location_country: string | null;
     thumbnail_path: string | null;
+    /** A near-copy of this earlier result: shown folded into it. */
+    alike_of?: number | null;
   }>;
   has_more: boolean;
 }
