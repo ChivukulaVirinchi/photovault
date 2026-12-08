@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 use smriti::db::FaceRepo;
-use smriti::ml::{FaceEmbedding, ResolverWeights};
+use smriti::ml::FaceEmbedding;
 use smriti::services::face_processor::FaceProcessor;
 
 struct Face {
@@ -126,8 +126,7 @@ fn regroup_a_real_library() {
         while i < faces.len() {
             let f = &faces[i];
             if !photos_in_batch.contains(&f.photo_id) && photos_in_batch.len() == 200 {
-                FaceProcessor::run_clustering(&repo, threshold, ResolverWeights::default())
-                    .unwrap();
+                FaceProcessor::run_clustering(&repo, threshold).unwrap();
                 photos_in_batch.clear();
             }
             photos_in_batch.insert(f.photo_id);
@@ -150,7 +149,7 @@ fn regroup_a_real_library() {
             .unwrap();
             i += 1;
         }
-        FaceProcessor::run_clustering(&repo, threshold, ResolverWeights::default()).unwrap();
+        FaceProcessor::run_clustering(&repo, threshold).unwrap();
         let took = started.elapsed();
 
         let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();

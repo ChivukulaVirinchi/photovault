@@ -237,7 +237,7 @@ impl Reindexer {
         // Also check for moves (same hash, different path)
         {
             let mut stmt = conn.prepare(
-                "SELECT p.id, p.file_path, p.file_hash FROM photos p
+                "SELECT p.id, p.file_path, p.file_hash, p.file_size, p.content_hash FROM photos p
                  LEFT JOIN temp.found_files f ON f.path = p.file_path
                  WHERE p.is_trashed = FALSE AND f.path IS NULL",
             )?;
@@ -246,10 +246,12 @@ impl Reindexer {
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })?;
 
-            let mut missing: Vec<(i64, String, String)> = Vec::new();
+            let mut missing = Vec::new();
             for row in rows {
                 let row = row?;
                 // Files under unreadable folders, or of a type this build no
@@ -273,8 +275,12 @@ impl Reindexer {
                 .map(crate::services::path_util::relative_path_for_storage)
                 .collect();
 
-            let mut hash_to_candidate: HashMap<String, String> = HashMap::new();
-            for relative in &candidate_paths {
+            let missing_hashes: HashSet<&str> = missing.iter().map(|row| row.2.as_str()).collect();
+            let mut hash_to_candidate: HashMap<String, Vec<String>> = HashMap::new();
+            for relative in candidate_paths
+                .iter()
+                .filter(|_| !missing_hashes.is_empty())
+            {
                 let Ok(full) = safe_join_relative(drive_root, relative) else {
                     continue;
                 };
@@ -287,16 +293,41 @@ impl Reindexer {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64);
                 if let Ok(hash) = calculate_fast_hash(&full, meta.len(), mtime) {
+                    if !missing_hashes.contains(hash.as_str()) {
+                        continue;
+                    }
                     hash_to_candidate
                         .entry(hash)
-                        .or_insert_with(|| relative.clone());
+                        .or_default()
+                        .push(relative.clone());
                 }
             }
 
             let mut consumed_candidates: HashSet<String> = HashSet::new();
-            for (id, old_path, hash) in &missing {
-                match hash_to_candidate.get(hash) {
-                    Some(new_path) if !consumed_candidates.contains(new_path) => {
+            let mut verified = HashMap::new();
+            for (id, old_path, hash, size, content_hash) in &missing {
+                let candidate = hash_to_candidate
+                    .get(hash)
+                    .into_iter()
+                    .flatten()
+                    .find(|path| {
+                        if consumed_candidates.contains(*path) {
+                            return false;
+                        }
+                        if *size <= crate::services::scanner::FAST_HASH_PREFIX_BYTES as i64 {
+                            return true;
+                        }
+                        let Some(expected) = content_hash else {
+                            return false;
+                        };
+                        let actual = verified.entry(path.as_str()).or_insert_with(|| {
+                            let full = safe_join_relative(drive_root, path).ok()?;
+                            crate::services::scanner::calculate_hash(full).ok()
+                        });
+                        actual.as_ref() == Some(expected)
+                    });
+                match candidate {
+                    Some(new_path) => {
                         consumed_candidates.insert(new_path.clone());
                         changes
                             .moved
@@ -792,7 +823,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO face_clusters (id, name, representative_face_id, face_count, photo_count)
-             VALUES (10, 'Stale', NULL, 1, 2), (20, 'Other', NULL, 0, 0)",
+             VALUES (10, NULL, NULL, 1, 2), (20, 'Other', NULL, 0, 0)",
             [],
         )
         .unwrap();
@@ -1038,6 +1069,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!(trashed, 0);
+    }
+
+    #[test]
+    fn reindex_matches_two_identical_moves_to_distinct_destinations() {
+        let dir = tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+
+        for id in 1..=2 {
+            let path = dir.path().join(format!("old{id}.jpg"));
+            std::fs::write(&path, [42; 2048]).unwrap();
+            let mtime = std::fs::metadata(&path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let hash = calculate_fast_hash(&path, 2048, Some(mtime)).unwrap();
+            conn.execute(
+                "INSERT INTO photos(id,file_path,file_name,file_hash,file_size,file_mtime)
+                 VALUES(?1,?2,?2,?3,2048,?4)",
+                params![id, format!("old{id}.jpg"), hash, mtime],
+            )
+            .unwrap();
+            std::fs::rename(&path, dir.path().join(format!("new{id}.jpg"))).unwrap();
+        }
+        let changes = Reindexer::new().detect_changes(&conn, dir.path()).unwrap();
+        assert_eq!(changes.moved.len(), 2);
+        assert_ne!(changes.moved[0].2, changes.moved[1].2);
+        assert!(changes.removed.is_empty());
     }
 
     #[test]

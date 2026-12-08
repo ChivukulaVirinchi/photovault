@@ -44,7 +44,7 @@
   const filteredPeople = $derived.by(() => {
     const q = filter.trim().toLowerCase();
     return allPeople
-      .filter((c) => !q || (c.name ?? "").toLowerCase().includes(q))
+      .filter((c) => !q || (c.name ?? `Person ${c.id}`).toLowerCase().includes(q))
       .sort((a, b) => Number(!!b.name) - Number(!!a.name) || b.photo_count - a.photo_count);
   });
 
@@ -109,7 +109,7 @@
     if (e.key === "Escape") {
       e.preventDefault();
       requestClose();
-    } else if (e.key === "Enter" && activeTab === "search") {
+    } else if (e.key === "Enter" && e.target === inputEl) {
       e.preventDefault();
       const first = filteredPeople[0];
       if (first) moveTo(first.id);
@@ -230,7 +230,7 @@
                   <Users size={14} strokeWidth={1.75} />
                 {/if}
               </span>
-              <span class="name">{c.name ?? "Unnamed"}</span>
+              <span class="name">{c.name ?? `Person ${c.id}`}</span>
               <span class="count mono">{c.photo_count}</span>
             </button>
           </li>

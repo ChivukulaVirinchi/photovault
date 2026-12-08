@@ -4,8 +4,7 @@ param(
     [switch]$IncludeLinux,
     [switch]$KeepArtifacts,
     [switch]$RequireAdminSmoke,
-    [string]$TargetDir = "target-win",
-    [string]$WixBinPath = "C:\tools\wix311"
+    [string]$TargetDir = "target-win"
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,7 +14,12 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $RepoRoot
 
 $ArtifactsDir = Join-Path $RepoRoot "artifacts\local"
-$WixWorkDir = Join-Path $env:TEMP "smriti-localwix"
+$LocalTargetPath = [IO.Path]::GetFullPath((Join-Path $RepoRoot $TargetDir))
+$RepoPrefix = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
+if (-not $LocalTargetPath.StartsWith($RepoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "TargetDir must resolve inside the repository"
+}
+$TargetWasPresent = Test-Path -LiteralPath $LocalTargetPath
 $MsiPath = Join-Path $ArtifactsDir "Smriti-Setup-x64.msi"
 $ZipPath = Join-Path $ArtifactsDir "smriti-x86_64-pc-windows-msvc.zip"
 $AssetPackPath = Join-Path $ArtifactsDir "Smriti-Assets.zip"
@@ -55,20 +59,13 @@ function Invoke-Step([string]$Name, [scriptblock]$Body) {
 }
 
 function Remove-PathSafe([string]$Path) {
-    if (Test-Path $Path) {
-        Remove-Item $Path -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Invoke-RobocopyMirror([string]$Source, [string]$Destination, [string[]]$ExcludeDirs) {
-    $args = @($Source, $Destination, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
-    if ($ExcludeDirs.Count -gt 0) {
-        $args += '/XD'
-        $args += $ExcludeDirs
-    }
-    & robocopy @args | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "robocopy failed with exit code $LASTEXITCODE"
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path
+        if (-not $item.FullName.StartsWith($RepoPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to remove directory: $Path"
+        }
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force
     }
 }
 
@@ -136,11 +133,32 @@ try {
     }
 
     Invoke-Step "build-windows-release" {
-        & cargo build -p smriti-tauri --release --target x86_64-pc-windows-msvc --target-dir $TargetDir | Out-Null
-        $exe = Join-Path $RepoRoot "$TargetDir\x86_64-pc-windows-msvc\release\$BuiltExeName"
-        if (-not (Test-Path $exe)) {
-            throw "Expected executable missing: $exe"
+        if (-not $env:VCPKG_ROOT) {
+            throw 'Set VCPKG_ROOT and install libheif[core]:x64-windows-static-md before building.'
         }
+        & npm ci --prefix src-ui
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+        & npm run build --prefix src-ui
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+        $previousTarget = $env:CARGO_TARGET_DIR
+        $previousTriplet = $env:VCPKGRS_TRIPLET
+        $env:CARGO_TARGET_DIR = $LocalTargetPath
+        $env:VCPKGRS_TRIPLET = "x64-windows-static-md"
+        Push-Location src-tauri
+        try {
+            & cargo tauri build --ci --config tauri.release.conf.json --target x86_64-pc-windows-msvc --features heic --bundles msi
+            if ($LASTEXITCODE -ne 0) { throw "Tauri Windows build failed" }
+        } finally {
+            Pop-Location
+            $env:CARGO_TARGET_DIR = $previousTarget
+            $env:VCPKGRS_TRIPLET = $previousTriplet
+        }
+        $release = Join-Path $RepoRoot "$TargetDir\x86_64-pc-windows-msvc\release"
+        if (-not (Test-Path (Join-Path $release $BuiltExeName))) { throw "Release executable missing" }
+        $manifest = Get-Content -Raw (Join-Path $RepoRoot 'src-tauri\tauri.conf.json') | ConvertFrom-Json
+        $msi = Join-Path $release "bundle\msi\Smriti_$($manifest.version)_x64_en-US.msi"
+        if (-not (Test-Path -LiteralPath $msi)) { throw "MSI output missing: $msi" }
+        Copy-Item -LiteralPath $msi -Destination $MsiPath
     }
 
     Invoke-Step "lint-clippy-gate" {
@@ -171,42 +189,6 @@ try {
         Build-AssetPack $AssetPackPath
         if (-not (Test-Path $AssetPackPath)) {
             throw "Asset pack output missing: $AssetPackPath"
-        }
-    }
-
-    Invoke-Step "verify-wix-tools" {
-        if (-not (Test-Path (Join-Path $WixBinPath "candle.exe"))) {
-            throw "Missing candle.exe at $WixBinPath"
-        }
-        if (-not (Test-Path (Join-Path $WixBinPath "light.exe"))) {
-            throw "Missing light.exe at $WixBinPath"
-        }
-    }
-
-    Invoke-Step "build-msi" {
-        & cargo install cargo-wix --locked | Out-Null
-
-        Remove-PathSafe $WixWorkDir
-        New-Item -ItemType Directory -Path $WixWorkDir -Force | Out-Null
-
-        Invoke-RobocopyMirror $RepoRoot $WixWorkDir @('.git', 'target', 'target-win', '.github', 'website', '.cache', 'libs', 'models', 'data', 'artifacts')
-
-        $srcExe = Join-Path $RepoRoot "$TargetDir\x86_64-pc-windows-msvc\release\$BuiltExeName"
-        $dstBinDir = Join-Path $WixWorkDir "target-win\x86_64-pc-windows-msvc\release"
-        New-Item -ItemType Directory -Path $dstBinDir -Force | Out-Null
-        Copy-Item $srcExe (Join-Path $dstBinDir "smriti.exe") -Force
-
-        Push-Location $WixWorkDir
-        try {
-            & cargo wix --no-build --target x86_64-pc-windows-msvc --target-bin-dir "$dstBinDir" --bin-path "$WixBinPath" --output target\wix\Smriti-Setup-x64.msi | Out-Null
-            New-Item -ItemType Directory -Path (Split-Path $MsiPath -Parent) -Force | Out-Null
-            Copy-Item ".\target\wix\Smriti-Setup-x64.msi" $MsiPath -Force
-        } finally {
-            Pop-Location
-        }
-
-        if (-not (Test-Path $MsiPath)) {
-            throw "MSI output missing: $MsiPath"
         }
     }
 
@@ -263,10 +245,8 @@ try {
         }
     }
 
-    Remove-PathSafe $WixWorkDir
-
-    if (-not $KeepArtifacts) {
-        Remove-PathSafe (Join-Path $RepoRoot $TargetDir)
+    if (-not $KeepArtifacts -and -not $TargetWasPresent) {
+        Remove-PathSafe $LocalTargetPath
     }
 
     "" | Write-Host

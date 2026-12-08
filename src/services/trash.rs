@@ -36,10 +36,14 @@ struct DeletionIntent {
 
 impl TrashService {
     pub fn trash_photos(conn: &Connection, photo_ids: &[i64]) -> SqliteResult<usize> {
+        Ok(Self::trash_photo_ids(conn, photo_ids)?.len())
+    }
+
+    pub fn trash_photo_ids(conn: &Connection, photo_ids: &[i64]) -> SqliteResult<Vec<i64>> {
         let tx = conn.unchecked_transaction()?;
-        let count = Self::trash_photos_tx(&tx, photo_ids)?;
+        let changed = Self::trash_photo_ids_tx(&tx, photo_ids)?;
         tx.commit()?;
-        Ok(count)
+        Ok(changed)
     }
 
     /// Mark photos as trashed inside a caller-owned transaction. This lets
@@ -49,7 +53,14 @@ impl TrashService {
         tx: &rusqlite::Transaction<'_>,
         photo_ids: &[i64],
     ) -> SqliteResult<usize> {
-        let mut count = 0usize;
+        Ok(Self::trash_photo_ids_tx(tx, photo_ids)?.len())
+    }
+
+    pub fn trash_photo_ids_tx(
+        tx: &rusqlite::Transaction<'_>,
+        photo_ids: &[i64],
+    ) -> SqliteResult<Vec<i64>> {
+        let mut changed = Vec::new();
 
         for photo_id in photo_ids {
             let path: Option<String> = tx
@@ -69,35 +80,39 @@ impl TrashService {
                     "UPDATE photos SET is_trashed = TRUE, trashed_at = CURRENT_TIMESTAMP WHERE id = ?1",
                     params![photo_id],
                 )?;
-                count += 1;
+                changed.push(*photo_id);
             }
         }
 
-        PhotoStackRepo::new(tx).reconcile_after_photos_trashed(photo_ids)?;
-        refresh_album_state_for_photos(tx, photo_ids)?;
-        refresh_face_state_for_photos(tx, photo_ids)?;
-        Ok(count)
+        PhotoStackRepo::new(tx).reconcile_after_photos_trashed(&changed)?;
+        refresh_album_state_for_photos(tx, &changed)?;
+        refresh_face_state_for_photos(tx, &changed)?;
+        Ok(changed)
     }
 
     pub fn restore_photos(conn: &Connection, photo_ids: &[i64]) -> SqliteResult<usize> {
+        Ok(Self::restore_photo_ids(conn, photo_ids)?.len())
+    }
+
+    pub fn restore_photo_ids(conn: &Connection, photo_ids: &[i64]) -> SqliteResult<Vec<i64>> {
         let tx = conn.unchecked_transaction()?;
-        let mut count = 0usize;
+        let mut changed = Vec::new();
 
         for photo_id in photo_ids {
-            let removed = tx.execute("DELETE FROM trash WHERE photo_id = ?1", params![photo_id])?;
+            tx.execute("DELETE FROM trash WHERE photo_id = ?1", params![photo_id])?;
             let updated = tx.execute(
                 "UPDATE photos SET is_trashed = FALSE, trashed_at = NULL WHERE id = ?1 AND is_trashed = TRUE",
                 params![photo_id],
             )?;
-            if removed > 0 || updated > 0 {
-                count += 1;
+            if updated > 0 {
+                changed.push(*photo_id);
             }
         }
 
-        refresh_album_state_for_photos(&tx, photo_ids)?;
-        refresh_face_state_for_photos(&tx, photo_ids)?;
+        refresh_album_state_for_photos(&tx, &changed)?;
+        refresh_face_state_for_photos(&tx, &changed)?;
         tx.commit()?;
-        Ok(count)
+        Ok(changed)
     }
 
     pub fn permanent_delete(
@@ -114,6 +129,7 @@ impl TrashService {
         let operation = (|| {
             let tx = conn.unchecked_transaction()?;
             let mut result = DeleteResult::default();
+            let mut clusters = std::collections::BTreeSet::new();
 
             for photo_id in photo_ids {
                 let row: Option<(String, Option<String>)> = tx
@@ -173,14 +189,24 @@ impl TrashService {
                 }
 
                 refresh_album_state_for_photos(&tx, &[*photo_id])?;
-                refresh_face_state_for_photos(&tx, &[*photo_id])?;
+                let mut affected = tx.prepare_cached(
+                    "SELECT cluster_id FROM faces WHERE photo_id = ?1 AND cluster_id IS NOT NULL
+                     UNION SELECT cluster_id FROM photo_inferred_identities
+                     WHERE photo_id = ?1 OR source_photo_id = ?1",
+                )?;
+                for cluster in affected.query_map([photo_id], |row| row.get::<_, i64>(0))? {
+                    clusters.insert(cluster?);
+                }
                 tx.execute("DELETE FROM trash WHERE photo_id = ?1", params![photo_id])?;
                 tx.execute("DELETE FROM photos WHERE id = ?1", params![photo_id])?;
                 result.db_records_deleted += 1;
             }
 
             refresh_album_state_for_photos(&tx, photo_ids)?;
-            refresh_face_state_for_photos(&tx, photo_ids)?;
+            for cluster_id in clusters {
+                FaceRepo::refresh_cluster_stats_tx(&tx, cluster_id)?;
+                FaceRepo::refresh_gallery_tx(&tx, cluster_id)?;
+            }
             tx.commit()?;
             Ok(result)
         })();

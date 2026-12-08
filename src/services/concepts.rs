@@ -14,51 +14,136 @@ use super::semantic::{cosine, SemanticModelRunner, SemanticSearchService};
 
 /// (key the title writer knows, how to describe it to the visual model)
 pub const CONCEPTS: &[(&str, &str)] = &[
-    ("beach", "a beach"), ("sea", "the sea"), ("waves", "ocean waves"), ("sand", "sand on a beach"),
-    ("mountains", "mountains"), ("snow", "snow"), ("hills", "green hills"), ("valley", "a valley"),
-    ("waterfall", "a waterfall"), ("river", "a river"), ("lake", "a lake"), ("forest", "a forest"),
-    ("desert", "a desert"), ("fields", "farm fields"), ("garden", "a garden"), ("park", "a park"),
-    ("flowers", "flowers"), ("trees", "trees"), ("sunrise", "a sunrise"), ("sunset", "a sunset"),
-    ("stars", "a starry night sky"), ("moon", "the moon"), ("clouds", "dramatic clouds"),
-    ("rain", "rain"), ("mist", "mist and fog"), ("rainbow", "a rainbow"),
-    ("city lights", "city lights at night"), ("skyline", "a city skyline"),
-    ("old streets", "an old street"), ("market", "a busy market"), ("street food", "street food"),
-    ("cafe", "a cafe"), ("restaurant", "a restaurant table"), ("home cooking", "home cooked food"),
-    ("feast", "a feast with many dishes"), ("cake", "a cake"), ("candles", "candles"),
-    ("balloons", "balloons"), ("gifts", "wrapped gifts"), ("sweets", "sweets and desserts"),
-    ("tea", "a cup of tea"), ("coffee", "a cup of coffee"), ("ice cream", "ice cream"),
-    ("temple", "a temple"), ("church", "a church"), ("mosque", "a mosque"),
-    ("monument", "a famous monument"), ("museum", "a museum"), ("palace", "a palace"),
-    ("fort", "an old fort"), ("bridge", "a bridge"), ("harbour", "a harbour"), ("boats", "boats"),
-    ("train", "a train"), ("railway station", "a railway station"), ("airport", "an airport"),
-    ("airplane window", "a view from an airplane window"), ("road", "a road"), ("car", "a car"),
-    ("bikes", "bicycles or motorbikes"), ("bus", "a bus"), ("campfire", "a campfire"),
-    ("tent", "a tent"), ("picnic", "a picnic"), ("swimming pool", "a swimming pool"),
-    ("wedding", "a wedding"), ("bride and groom", "a bride and groom"),
-    ("festival lights", "festival lights and decorations"), ("fireworks", "fireworks"),
-    ("rangoli", "a rangoli"), ("lamps", "oil lamps"), ("colours", "bright colours"),
-    ("dancing", "people dancing"), ("music", "people playing music"), ("concert", "a concert"),
-    ("stage", "a stage performance"), ("graduation", "a graduation"), ("classroom", "a classroom"),
-    ("office", "an office"), ("sports", "a sports game"), ("cricket", "cricket"),
-    ("football", "football"), ("running", "people running"), ("cycling", "cycling"),
-    ("hiking", "hiking on a trail"), ("yoga", "yoga"), ("games", "playing a board game"),
-    ("baby", "a baby"), ("kids playing", "children playing"), ("grandparents", "grandparents"),
-    ("family together", "a family together"), ("friends together", "friends together"),
-    ("selfie", "a selfie"), ("group photo", "a group photo"), ("crowd", "a crowd of people"),
-    ("dog", "a dog"), ("cat", "a cat"), ("birds", "birds"), ("elephant", "an elephant"),
-    ("horse", "a horse"), ("zoo", "animals at a zoo"), ("aquarium", "an aquarium"),
-    ("books", "books"), ("art", "art"), ("painting", "a painting"), ("shopping", "shopping"),
-    ("night out", "a night out"), ("party", "a party"), ("laughter", "people laughing"),
-    ("hugs", "people hugging"), ("quiet moment", "a quiet peaceful moment"),
-    ("window light", "light through a window"), ("reflections", "reflections in water"),
-    ("umbrella", "an umbrella"), ("puddles", "puddles"), ("bonfire", "a bonfire"),
+    ("beach", "a beach"),
+    ("sea", "the sea"),
+    ("waves", "ocean waves"),
+    ("sand", "sand on a beach"),
+    ("mountains", "mountains"),
+    ("snow", "snow"),
+    ("hills", "green hills"),
+    ("valley", "a valley"),
+    ("waterfall", "a waterfall"),
+    ("river", "a river"),
+    ("lake", "a lake"),
+    ("forest", "a forest"),
+    ("desert", "a desert"),
+    ("fields", "farm fields"),
+    ("garden", "a garden"),
+    ("park", "a park"),
+    ("flowers", "flowers"),
+    ("trees", "trees"),
+    ("sunrise", "a sunrise"),
+    ("sunset", "a sunset"),
+    ("stars", "a starry night sky"),
+    ("moon", "the moon"),
+    ("clouds", "dramatic clouds"),
+    ("rain", "rain"),
+    ("mist", "mist and fog"),
+    ("rainbow", "a rainbow"),
+    ("city lights", "city lights at night"),
+    ("skyline", "a city skyline"),
+    ("old streets", "an old street"),
+    ("market", "a busy market"),
+    ("street food", "street food"),
+    ("cafe", "a cafe"),
+    ("restaurant", "a restaurant table"),
+    ("home cooking", "home cooked food"),
+    ("feast", "a feast with many dishes"),
+    ("cake", "a cake"),
+    ("candles", "candles"),
+    ("balloons", "balloons"),
+    ("gifts", "wrapped gifts"),
+    ("sweets", "sweets and desserts"),
+    ("tea", "a cup of tea"),
+    ("coffee", "a cup of coffee"),
+    ("ice cream", "ice cream"),
+    ("temple", "a temple"),
+    ("church", "a church"),
+    ("mosque", "a mosque"),
+    ("monument", "a famous monument"),
+    ("museum", "a museum"),
+    ("palace", "a palace"),
+    ("fort", "an old fort"),
+    ("bridge", "a bridge"),
+    ("harbour", "a harbour"),
+    ("boats", "boats"),
+    ("train", "a train"),
+    ("railway station", "a railway station"),
+    ("airport", "an airport"),
+    ("airplane window", "a view from an airplane window"),
+    ("road", "a road"),
+    ("car", "a car"),
+    ("bikes", "bicycles or motorbikes"),
+    ("bus", "a bus"),
+    ("campfire", "a campfire"),
+    ("tent", "a tent"),
+    ("picnic", "a picnic"),
+    ("swimming pool", "a swimming pool"),
+    ("wedding", "a wedding"),
+    ("bride and groom", "a bride and groom"),
+    ("festival lights", "festival lights and decorations"),
+    ("fireworks", "fireworks"),
+    ("rangoli", "a rangoli"),
+    ("lamps", "oil lamps"),
+    ("colours", "bright colours"),
+    ("dancing", "people dancing"),
+    ("music", "people playing music"),
+    ("concert", "a concert"),
+    ("stage", "a stage performance"),
+    ("graduation", "a graduation"),
+    ("classroom", "a classroom"),
+    ("office", "an office"),
+    ("sports", "a sports game"),
+    ("cricket", "cricket"),
+    ("football", "football"),
+    ("running", "people running"),
+    ("cycling", "cycling"),
+    ("hiking", "hiking on a trail"),
+    ("yoga", "yoga"),
+    ("games", "playing a board game"),
+    ("baby", "a baby"),
+    ("kids playing", "children playing"),
+    ("grandparents", "grandparents"),
+    ("family together", "a family together"),
+    ("friends together", "friends together"),
+    ("selfie", "a selfie"),
+    ("group photo", "a group photo"),
+    ("crowd", "a crowd of people"),
+    ("dog", "a dog"),
+    ("cat", "a cat"),
+    ("birds", "birds"),
+    ("elephant", "an elephant"),
+    ("horse", "a horse"),
+    ("zoo", "animals at a zoo"),
+    ("aquarium", "an aquarium"),
+    ("books", "books"),
+    ("art", "art"),
+    ("painting", "a painting"),
+    ("shopping", "shopping"),
+    ("night out", "a night out"),
+    ("party", "a party"),
+    ("laughter", "people laughing"),
+    ("hugs", "people hugging"),
+    ("quiet moment", "a quiet peaceful moment"),
+    ("window light", "light through a window"),
+    ("reflections", "reflections in water"),
+    ("umbrella", "an umbrella"),
+    ("puddles", "puddles"),
+    ("bonfire", "a bonfire"),
 ];
 
 /// Ordinary photos: a thing must look clearly more like itself than these.
 const PLAIN: &[&str] = &[
-    "a photo of a person", "a photo of people", "a photo of a room", "a photo of a building",
-    "a photo of a street", "a photo of an object", "a photo of a document", "a screenshot",
-    "a blurry photo", "a photo",
+    "a photo of a person",
+    "a photo of people",
+    "a photo of a room",
+    "a photo of a building",
+    "a photo of a street",
+    "a photo of an object",
+    "a photo of a document",
+    "a screenshot",
+    "a blurry photo",
+    "a photo",
 ];
 
 /// How much closer to a thing than to an ordinary photo; conservative, since
@@ -118,11 +203,16 @@ pub fn label_pending(
 ) -> Result<usize, String> {
     let e = |e: rusqlite::Error| e.to_string();
     let version: Option<String> = conn
-        .query_row("SELECT value FROM library_meta WHERE key = ?1", [VERSION_KEY], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM library_meta WHERE key = ?1",
+            [VERSION_KEY],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(e)?;
     if version.as_deref() != Some(VERSION) {
-        conn.execute_batch("DELETE FROM photo_concepts").map_err(e)?;
+        conn.execute_batch("DELETE FROM photo_concepts")
+            .map_err(e)?;
         conn.execute(
             "INSERT INTO library_meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -131,7 +221,9 @@ pub fn label_pending(
         .map_err(e)?;
     }
     let done: HashSet<i64> = {
-        let mut stmt = conn.prepare("SELECT photo_id FROM photo_concepts").map_err(e)?;
+        let mut stmt = conn
+            .prepare("SELECT photo_id FROM photo_concepts")
+            .map_err(e)?;
         let rows = stmt.query_map([], |r| r.get(0)).map_err(e)?;
         rows.collect::<Result<_, _>>().map_err(e)?
     };
@@ -182,7 +274,8 @@ pub fn dominant(conn: &Connection, ids: &[i64]) -> Vec<&'static str> {
         }
     }
     let need = 2.max(looked.div_ceil(8));
-    let mut out: Vec<(&'static str, usize)> = counts.into_iter().filter(|(_, n)| *n >= need).collect();
+    let mut out: Vec<(&'static str, usize)> =
+        counts.into_iter().filter(|(_, n)| *n >= need).collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     out.into_iter().take(4).map(|(k, _)| k).collect()
 }

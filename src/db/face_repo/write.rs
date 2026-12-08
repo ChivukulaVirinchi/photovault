@@ -2,13 +2,13 @@
 
 use rusqlite::{params, OptionalExtension, Result as SqliteResult};
 
-use super::{FaceRepo, MergeReceipt};
+use super::{FaceClusterRecord, FaceRepo, MergeReceipt};
 
 impl<'a> FaceRepo<'a> {
     /// Name a cluster (set the person's name)
     pub fn name_cluster(&self, cluster_id: i64, name: &str) -> SqliteResult<()> {
         self.conn.execute(
-            "UPDATE face_clusters SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            "UPDATE face_clusters SET name = NULLIF(?1, ''), updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![name, cluster_id],
         )?;
         Ok(())
@@ -121,38 +121,6 @@ impl<'a> FaceRepo<'a> {
         tx.commit()
     }
 
-    /// Create a new face cluster from a set of face IDs
-    pub fn create_cluster(&self, face_ids: &[i64]) -> SqliteResult<i64> {
-        let tx = self.conn.unchecked_transaction()?;
-
-        tx.execute(
-            r#"
-            INSERT INTO face_clusters (face_count, photo_count)
-            VALUES (0, 0)
-            "#,
-            [],
-        )?;
-
-        let cluster_id = tx.last_insert_rowid();
-
-        // Assign faces to this cluster
-        for face_id in face_ids {
-            tx.execute(
-                "UPDATE faces SET cluster_id = ?1 WHERE id = ?2",
-                params![cluster_id, face_id],
-            )?;
-        }
-
-        Self::refresh_cluster_stats_tx(&tx, cluster_id)?;
-        Self::refresh_gallery_tx(&tx, cluster_id)?;
-
-        tx.commit()?;
-
-        Ok(cluster_id)
-    }
-
-    /// Merge source cluster into target cluster
-    ///
     /// Moves all faces from source to target, updates counts, deletes source.
     /// Refuses if a cannot-merge constraint exists between the two clusters.
     pub fn merge_clusters(
@@ -160,7 +128,24 @@ impl<'a> FaceRepo<'a> {
         source_id: i64,
         target_id: i64,
     ) -> SqliteResult<Option<MergeReceipt>> {
-        let blocked: i64 = self.conn.query_row(
+        Ok(self
+            .merge_clusters_with_person(source_id, target_id)?
+            .map(|(receipt, _)| receipt))
+    }
+
+    pub fn merge_clusters_with_person(
+        &self,
+        source_id: i64,
+        target_id: i64,
+    ) -> SqliteResult<Option<(MergeReceipt, FaceClusterRecord)>> {
+        if source_id == target_id {
+            return Ok(None);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let blocked: i64 = tx.query_row(
             r#"
             SELECT COUNT(*) FROM cluster_cannot_merge
             WHERE (cluster_a_id = ?1 AND cluster_b_id = ?2)
@@ -178,45 +163,31 @@ impl<'a> FaceRepo<'a> {
             return Ok(None);
         }
 
-        let tx = self.conn.unchecked_transaction()?;
-        let (source_name, source_user_named): (Option<String>, bool) = tx.query_row(
-            "SELECT name, COALESCE(is_user_named, 0) FROM face_clusters WHERE id = ?1",
+        let (source_name, source_user_named, source_user_kept): (Option<String>, bool, bool) = tx
+            .query_row(
+            "SELECT name, COALESCE(is_user_named, 0), user_kept FROM face_clusters WHERE id = ?1",
             params![source_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let face_ids: Vec<i64> = {
             let mut stmt = tx.prepare("SELECT id FROM faces WHERE cluster_id = ?1")?;
             let rows = stmt.query_map(params![source_id], |row| row.get(0))?;
             rows.collect::<SqliteResult<_>>()?
         };
-        let mut target_took_name = false;
+        let (target_name, target_user_kept): (Option<String>, bool) = tx.query_row(
+            "SELECT name, user_kept FROM face_clusters WHERE id = ?1",
+            [target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let source_marks = merge_marks(&tx, source_id)?;
+        let target_marks = merge_marks(&tx, target_id)?;
+        let target_took_name = target_name.is_none() && source_name.is_some();
 
-        // Preserve names: if the target is unnamed but the source has a name,
-        // carry the name over so we never lose a user-assigned label.
-        let target_name: Option<String> = tx
-            .query_row(
-                "SELECT name FROM face_clusters WHERE id = ?1",
-                params![target_id],
-                |row| row.get(0),
-            )
-            .ok()
-            .flatten();
-        if target_name.is_none() {
-            let source_name: Option<String> = tx
-                .query_row(
-                    "SELECT name FROM face_clusters WHERE id = ?1",
-                    params![source_id],
-                    |row| row.get(0),
-                )
-                .ok()
-                .flatten();
-            if let Some(name) = source_name {
-                tx.execute(
-                    "UPDATE face_clusters SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                    params![name, target_id],
-                )?;
-                target_took_name = true;
-            }
+        if target_took_name {
+            tx.execute(
+                "UPDATE face_clusters SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![source_name, target_id],
+            )?;
         }
 
         // Move all faces from source to target
@@ -230,14 +201,29 @@ impl<'a> FaceRepo<'a> {
             params![target_id],
         )?;
 
-        // Move inferred identities from source to target (dedupe on unique constraint).
+        let source_inferences = {
+            let mut stmt = tx.prepare(
+                "SELECT photo_id, source_photo_id, confidence, is_inferred
+                 FROM photo_inferred_identities WHERE cluster_id = ?1",
+            )?;
+            let rows = stmt.query_map([source_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<SqliteResult<_>>()?
+        };
+        let added_inference_ids = {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO photo_inferred_identities
+                     (photo_id, cluster_id, source_photo_id, confidence, is_inferred)
+                 SELECT photo_id, ?1, source_photo_id, confidence, is_inferred
+                 FROM photo_inferred_identities WHERE cluster_id = ?2 RETURNING id",
+            )?;
+            let rows = stmt.query_map(params![target_id, source_id], |row| row.get(0))?;
+            rows.collect::<SqliteResult<_>>()?
+        };
         tx.execute(
-            r#"
-            INSERT OR IGNORE INTO photo_inferred_identities (photo_id, cluster_id, source_photo_id, confidence)
-            SELECT photo_id, ?1, source_photo_id, confidence
-            FROM photo_inferred_identities
-            WHERE cluster_id = ?2
-            "#,
+            "UPDATE person_gallery_embeddings SET cluster_id = ?1
+             WHERE cluster_id = ?2 AND source = 'user_confirmed'",
             params![target_id, source_id],
         )?;
 
@@ -254,15 +240,29 @@ impl<'a> FaceRepo<'a> {
         Self::redirect_tx(&tx, source_id, target_id)?;
         crate::services::circle::carry_marks_tx(&tx, source_id, target_id)?;
 
+        let merged_marks = merge_marks(&tx, target_id)?;
+        let target = FaceRepo::new(&tx)
+            .get_cluster(target_id)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         tx.commit()?;
-        Ok(Some(MergeReceipt {
-            source_id,
-            target_id,
-            source_name,
-            source_user_named,
-            face_ids,
-            target_took_name,
-        }))
+        Ok(Some((
+            MergeReceipt {
+                source_id,
+                target_id,
+                source_name,
+                source_user_named,
+                face_ids,
+                target_took_name,
+                source_user_kept,
+                target_user_kept,
+                source_marks,
+                target_marks,
+                merged_marks,
+                source_inferences,
+                added_inference_ids,
+            },
+            target,
+        )))
     }
 
     /// Remember that person `old` is now `new`, and point anything that
@@ -289,11 +289,12 @@ impl<'a> FaceRepo<'a> {
     pub fn unmerge_clusters(&self, receipt: &MergeReceipt) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO face_clusters (id, name, is_user_named) VALUES (?1, ?2, ?3)",
+            "INSERT INTO face_clusters (id, name, is_user_named, user_kept) VALUES (?1, ?2, ?3, ?4)",
             params![
                 receipt.source_id,
                 receipt.source_name,
-                receipt.source_user_named
+                receipt.source_user_named,
+                receipt.source_user_kept
             ],
         )?;
         tx.execute(
@@ -304,15 +305,46 @@ impl<'a> FaceRepo<'a> {
             let mut stmt =
                 tx.prepare("UPDATE faces SET cluster_id = ?1 WHERE id = ?2 AND cluster_id = ?3")?;
             for face_id in &receipt.face_ids {
-                stmt.execute(params![receipt.source_id, face_id, receipt.target_id])?;
+                if stmt.execute(params![receipt.source_id, face_id, receipt.target_id])? == 0 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
             }
         }
         if receipt.target_took_name {
             tx.execute(
-                "UPDATE face_clusters SET name = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-                params![receipt.target_id],
+                "UPDATE face_clusters SET name = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND name IS ?2",
+                params![receipt.target_id, receipt.source_name],
             )?;
         }
+        tx.execute(
+            "UPDATE face_clusters SET user_kept = ?2 WHERE id = ?1",
+            params![receipt.target_id, receipt.target_user_kept],
+        )?;
+        if merge_marks(&tx, receipt.target_id)? == receipt.merged_marks {
+            restore_merge_marks(&tx, receipt.target_id, receipt.target_marks.as_ref())?;
+            restore_merge_marks(&tx, receipt.source_id, receipt.source_marks.as_ref())?;
+        }
+        for &(photo, source, confidence, inferred) in &receipt.source_inferences {
+            tx.execute(
+                "INSERT OR IGNORE INTO photo_inferred_identities
+                    (photo_id, cluster_id, source_photo_id, confidence, is_inferred)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?1)
+                   AND EXISTS (SELECT 1 FROM photos WHERE id = ?3)",
+                params![photo, receipt.source_id, source, confidence, inferred],
+            )?;
+        }
+        for id in &receipt.added_inference_ids {
+            tx.execute(
+                "DELETE FROM photo_inferred_identities WHERE id = ?1 AND cluster_id = ?2",
+                params![id, receipt.target_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE person_gallery_embeddings SET cluster_id = ?1 WHERE cluster_id = ?2
+             AND source = 'user_confirmed' AND face_id IN (SELECT id FROM faces WHERE cluster_id = ?1)",
+            params![receipt.source_id, receipt.target_id],
+        )?;
         let (a, b) = (
             receipt.source_id.min(receipt.target_id),
             receipt.source_id.max(receipt.target_id),
@@ -409,8 +441,15 @@ impl<'a> FaceRepo<'a> {
 
     /// [`Self::reject_face_to_unknown`] for several faces of one person: the
     /// person's count and gallery are rebuilt once, not once per face.
-    pub fn reject_faces_to_unknown(&self, face_ids: &[i64], prev_cluster_id: i64) -> SqliteResult<()> {
-        let tx = self.conn.unchecked_transaction()?;
+    pub fn reject_faces_to_unknown(
+        &self,
+        face_ids: &[i64],
+        prev_cluster_id: i64,
+    ) -> SqliteResult<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
 
         for &face_id in face_ids {
             tx.execute(
@@ -418,9 +457,16 @@ impl<'a> FaceRepo<'a> {
                 params![face_id, prev_cluster_id],
             )?;
 
+            let updated = tx.execute(
+                "UPDATE faces SET cluster_id = NULL, user_confirmed = 0 WHERE id = ?1 AND cluster_id = ?2",
+                params![face_id, prev_cluster_id],
+            )?;
+            if updated == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
             tx.execute(
-                "UPDATE faces SET cluster_id = NULL, user_confirmed = 0 WHERE id = ?1",
-                params![face_id],
+                "DELETE FROM person_gallery_embeddings WHERE face_id = ?1 AND cluster_id = ?2",
+                params![face_id, prev_cluster_id],
             )?;
         }
 
@@ -558,4 +604,32 @@ impl<'a> FaceRepo<'a> {
 
         tx.commit()
     }
+}
+
+type MergeMarks = (bool, bool, Option<String>);
+
+fn merge_marks(conn: &rusqlite::Connection, id: i64) -> SqliteResult<Option<MergeMarks>> {
+    conn.query_row(
+        "SELECT set_aside, is_you, birthday FROM person_marks WHERE cluster_id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
+fn restore_merge_marks(
+    conn: &rusqlite::Connection,
+    id: i64,
+    marks: Option<&MergeMarks>,
+) -> SqliteResult<()> {
+    match marks {
+        Some((aside, you, birthday)) => conn.execute(
+            "INSERT INTO person_marks (cluster_id, set_aside, is_you, birthday) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(cluster_id) DO UPDATE SET set_aside = excluded.set_aside,
+                 is_you = excluded.is_you, birthday = excluded.birthday",
+            params![id, aside, you, birthday],
+        )?,
+        None => conn.execute("DELETE FROM person_marks WHERE cluster_id = ?1", [id])?,
+    };
+    Ok(())
 }

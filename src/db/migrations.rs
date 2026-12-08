@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 40;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 41;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -200,6 +200,17 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
         tx.execute("INSERT INTO schema_version (version) VALUES (40)", [])?;
         tx.commit()?;
         tracing::info!("Migrated database to schema version 40 (written titles)");
+    }
+    if current_version < 41 {
+        let tx = conn.unchecked_transaction()?;
+        super::schema::create_memories_revision(&tx)?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_photos_path;
+             DROP INDEX IF EXISTS idx_google_takeout_items_path;
+             CREATE INDEX IF NOT EXISTS idx_photos_live_file_size ON photos(file_size) WHERE is_trashed = FALSE;
+             INSERT INTO schema_version (version) VALUES (41);",
+        )?;
+        tx.commit()?;
     }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);
@@ -1297,31 +1308,14 @@ mod tests {
     #[test]
     fn run_migrations_adds_timeline_order_index_without_version_bump() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            r#"
-            CREATE TABLE schema_version (
-                version INTEGER PRIMARY KEY,
-                applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-            INSERT INTO schema_version (version) VALUES (30);
-            CREATE TABLE photos (
-                id INTEGER PRIMARY KEY,
-                date_taken DATETIME,
-                file_size INTEGER NOT NULL DEFAULT 0,
-                gps_latitude REAL,
-                gps_longitude REAL,
-                is_favorite BOOLEAN DEFAULT FALSE,
-                is_trashed BOOLEAN DEFAULT FALSE
-            );
-            CREATE TABLE faces (
-                id INTEGER PRIMARY KEY,
-                photo_id INTEGER NOT NULL,
-                cluster_id INTEGER,
-                user_confirmed INTEGER DEFAULT 0
-            );
-            "#,
+        super::super::schema::create_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            [MAX_KNOWN_SCHEMA_VERSION],
         )
         .unwrap();
+        conn.execute_batch("DROP INDEX IF EXISTS idx_photos_timeline_order")
+            .unwrap();
 
         run_migrations(&conn).unwrap();
 

@@ -348,3 +348,47 @@ fn raw_thumbnail_uses_embedded_preview_decoder() {
     assert_eq!(image::image_dimensions(&display).unwrap(), (16, 32));
     assert!(smriti::services::image_io::needs_display_rendition(&path));
 }
+
+#[test]
+fn normalization_preserves_people_whose_only_photo_is_in_trash() {
+    use smriti::db::face_repo::FaceRepo;
+    use smriti::services::trash::TrashService;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open_for_drive(temp.path()).unwrap();
+    create_schema(&db.conn).unwrap();
+    db.conn.execute_batch(
+        "INSERT INTO photos(id,file_path,file_name,file_hash,file_size) VALUES (1,'one.jpg','one.jpg','hash',1);
+         INSERT INTO face_clusters(id,name,is_user_named) VALUES(10,'Alice',1);
+         INSERT INTO faces(id,photo_id,cluster_id,embedding,bbox_x,bbox_y,bbox_width,bbox_height)
+         VALUES(1,1,10,zeroblob(2048),0,0,1,1);",
+    ).unwrap();
+    TrashService::trash_photos(&db.conn, &[1]).unwrap();
+    FaceRepo::new(&db.conn).normalize_cluster_stats().unwrap();
+    TrashService::restore_photos(&db.conn, &[1]).unwrap();
+    let restored = FaceRepo::new(&db.conn).get_cluster(10).unwrap().unwrap();
+    assert_eq!(restored.name.as_deref(), Some("Alice"));
+    assert_eq!(restored.photo_count, 1);
+}
+
+#[test]
+fn deleting_an_inference_source_updates_the_person_count() {
+    use smriti::db::face_repo::FaceRepo;
+    use smriti::services::trash::TrashService;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open_for_drive(temp.path()).unwrap();
+    create_schema(&db.conn).unwrap();
+    db.conn
+        .execute_batch(
+            "INSERT INTO photos(id,file_path,file_name,file_hash,file_size,is_trashed) VALUES
+             (1,'source.jpg','source.jpg','a',1,1),(2,'associated.jpg','associated.jpg','b',1,0);
+         INSERT INTO face_clusters(id,name,photo_count) VALUES (10,'Alice',1);
+         INSERT INTO photo_inferred_identities(photo_id,cluster_id,source_photo_id,confidence)
+         VALUES (2,10,1,1.0);",
+        )
+        .unwrap();
+    TrashService::permanent_delete(&db.conn, &[1], temp.path()).unwrap();
+    let person = FaceRepo::new(&db.conn).get_cluster(10).unwrap().unwrap();
+    assert_eq!(person.photo_count, 0);
+}

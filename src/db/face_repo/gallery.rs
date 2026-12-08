@@ -6,7 +6,7 @@ use rusqlite::{params, params_from_iter, Result as SqliteResult};
 
 use crate::ml::FaceEmbedding;
 
-use super::{FaceClusterRecord, FaceRepo};
+use super::FaceRepo;
 
 /// Counts and portrait for one person (`?1`), worked out again from
 /// their faces.
@@ -57,18 +57,13 @@ pub(crate) const CLUSTER_STATS: &str = r#"
 impl<'a> FaceRepo<'a> {
     pub fn refresh_all_galleries(&self) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
-        let mut ids = Vec::new();
-        {
+        let ids = {
             let mut stmt = tx.prepare("SELECT id FROM face_clusters")?;
-            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-            for row in rows {
-                ids.push(row?);
-            }
-        }
-
-        tx.execute("DELETE FROM person_gallery_embeddings", [])?;
-        for cluster_id in ids {
-            Self::refresh_gallery_tx(&tx, cluster_id)?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<SqliteResult<Vec<i64>>>()?
+        };
+        for id in ids {
+            Self::refresh_gallery_tx(&tx, id)?;
         }
         tx.commit()
     }
@@ -83,9 +78,10 @@ impl<'a> FaceRepo<'a> {
         {
             let mut stmt = tx.prepare(
                 r#"
-                SELECT face_id, embedding
-                FROM person_gallery_embeddings
-                WHERE cluster_id = ?1 AND source = 'user_confirmed'
+                SELECT g.face_id, g.embedding FROM person_gallery_embeddings g
+                JOIN faces f ON f.id = g.face_id AND f.cluster_id = g.cluster_id
+                JOIN photos p ON p.id = f.photo_id AND p.is_trashed = FALSE
+                WHERE g.cluster_id = ?1 AND g.source = 'user_confirmed'
                 "#,
             )?;
             let rows = stmt.query_map(params![cluster_id], |row| {
@@ -104,14 +100,20 @@ impl<'a> FaceRepo<'a> {
             params![cluster_id],
         )?;
 
+        const MAX_GALLERY: usize = 30;
+        const DIVERSITY_THRESHOLD: f32 = 0.70;
+        if sticky.len() >= MAX_GALLERY {
+            return Ok(());
+        }
+
         let sticky_ids: std::collections::HashSet<i64> = sticky.iter().map(|(id, _)| *id).collect();
 
         let mut stmt = tx.prepare(
             r#"
-            SELECT id, embedding, confidence
-            FROM faces
-            WHERE cluster_id = ?1
-            ORDER BY confidence DESC, id ASC
+            SELECT f.id, f.embedding, f.confidence
+            FROM faces f JOIN photos p ON p.id = f.photo_id
+            WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
+            ORDER BY f.confidence DESC, f.id ASC
             "#,
         )?;
 
@@ -122,9 +124,6 @@ impl<'a> FaceRepo<'a> {
                 row.get::<_, Option<f32>>(2)?.unwrap_or(0.0),
             ))
         })?;
-
-        const MAX_GALLERY: usize = 30;
-        const DIVERSITY_THRESHOLD: f32 = 0.70;
 
         // Auto members can't include faces already sticky.
         let mut auto: Vec<(i64, FaceEmbedding, f32)> = Vec::new();
@@ -148,10 +147,16 @@ impl<'a> FaceRepo<'a> {
                 );
                 continue;
             };
-            let sims: Vec<f32> = sticky.iter().map(|(_, other)| emb.cosine_similarity(other)).collect();
+            let sims: Vec<f32> = sticky
+                .iter()
+                .map(|(_, other)| emb.cosine_similarity(other))
+                .collect();
             let vs_sticky: f32 = sims.iter().sum();
             let vs_sticky_min = sims.iter().copied().fold(1.0f32, f32::min);
-            let vs_auto: Vec<f32> = auto.iter().map(|(_, other, _)| emb.cosine_similarity(other)).collect();
+            let vs_auto: Vec<f32> = auto
+                .iter()
+                .map(|(_, other, _)| emb.cosine_similarity(other))
+                .collect();
 
             // Seed with the top-N by confidence until we hit the cap.
             if sticky.len() + auto.len() < MAX_GALLERY {
@@ -283,23 +288,6 @@ impl<'a> FaceRepo<'a> {
         Ok(out)
     }
 
-    pub fn update_representative_faces(&self, updates: &[(i64, i64)]) -> SqliteResult<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-
-        let tx = self.conn.unchecked_transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "UPDATE face_clusters SET representative_face_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-            )?;
-            for (cluster_id, face_id) in updates {
-                stmt.execute(params![face_id, cluster_id])?;
-            }
-        }
-        tx.commit()
-    }
-
     /// Recompute all cluster stats and prune empty clusters.
     pub fn normalize_cluster_stats(&self) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -318,74 +306,15 @@ impl<'a> FaceRepo<'a> {
         }
 
         tx.execute(
-            "DELETE FROM face_clusters WHERE face_count <= 0 AND photo_count <= 0",
+            "DELETE FROM face_clusters
+             WHERE NOT EXISTS (SELECT 1 FROM faces WHERE cluster_id = face_clusters.id)
+               AND NOT EXISTS (SELECT 1 FROM photo_inferred_identities WHERE cluster_id = face_clusters.id)
+               AND name IS NULL AND is_user_named = 0 AND user_kept = 0
+               AND NOT EXISTS (SELECT 1 FROM person_marks WHERE cluster_id = face_clusters.id)",
             [],
         )?;
 
         tx.commit()
-    }
-
-    /// Populate face thumbnail paths on cluster records.
-    ///
-    /// Call this after `get_all_clusters()` with the drive root path. The
-    /// path written into each cluster is **relative to drive_root** (e.g.
-    /// `.photovault/faces/42.jpg`) so it round-trips through the same
-    /// frontend `thumbUrl()` helper as `photos.thumbnail_path`.
-    pub fn populate_face_thumbnails(
-        &self,
-        clusters: &mut [FaceClusterRecord],
-        drive_path: &std::path::Path,
-    ) -> SqliteResult<()> {
-        let faces_dir = crate::services::cache_location::faces_dir(drive_path);
-        for cluster in clusters.iter_mut() {
-            cluster.face_thumbnail_path = None;
-
-            if let Some(face_id) = cluster.representative_face_id {
-                let crop_path = faces_dir.join(format!("{}.jpg", face_id));
-                if crop_path.exists() {
-                    cluster.face_thumbnail_path =
-                        Some(format!(".photovault/faces/{}.jpg", face_id));
-                    continue;
-                }
-            }
-
-            let mut replacement_face_id: Option<i64> = None;
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT f.id
-                FROM faces f
-                JOIN photos p ON p.id = f.photo_id
-                WHERE f.cluster_id = ?1
-                  AND p.is_trashed = FALSE
-                ORDER BY f.confidence DESC
-                "#,
-            )?;
-
-            let mut rows = stmt.query(params![cluster.id])?;
-            while let Some(row) = rows.next()? {
-                let face_id: i64 = row.get(0)?;
-                let crop_path = faces_dir.join(format!("{}.jpg", face_id));
-                if crop_path.exists() {
-                    replacement_face_id = Some(face_id);
-                    cluster.face_thumbnail_path =
-                        Some(format!(".photovault/faces/{}.jpg", face_id));
-                    break;
-                }
-            }
-
-            drop(rows);
-            drop(stmt);
-
-            if let Some(face_id) = replacement_face_id {
-                cluster.representative_face_id = Some(face_id);
-                self.conn.execute(
-                    "UPDATE face_clusters SET representative_face_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                    params![face_id, cluster.id],
-                )?;
-            }
-        }
-
-        Ok(())
     }
 }
 
@@ -453,23 +382,5 @@ mod tests {
         let candidates = repo.face_thumbnail_candidates(&[10], 2).unwrap();
 
         assert_eq!(candidates.get(&10).unwrap(), &vec![1]);
-    }
-
-    #[test]
-    fn update_representative_faces_updates_all_rows_in_one_call() {
-        let conn = seeded_conn();
-        let repo = FaceRepo::new(&conn);
-
-        repo.update_representative_faces(&[(10, 2), (20, 3)])
-            .unwrap();
-
-        let reps: Vec<(i64, i64)> = conn
-            .prepare("SELECT id, representative_face_id FROM face_clusters ORDER BY id")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(reps, vec![(10, 2), (20, 3)]);
     }
 }

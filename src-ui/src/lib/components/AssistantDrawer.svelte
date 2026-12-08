@@ -12,7 +12,6 @@
   import Undo2 from "lucide-svelte/icons/undo-2";
   import CornerDownRight from "lucide-svelte/icons/corner-down-right";
   import { trash } from "../api/all";
-  import { dataRevision } from "../stores/dataRevision.svelte";
   import { assistantStore, type AssistantActivityEvent } from "../stores/assistant.svelte";
   import { libraryStore } from "../stores/library.svelte";
   import { thumbUrl } from "../thumbnail";
@@ -49,7 +48,6 @@
     undoing = true;
     try {
       await trash.restore(ids, libraryStore.session);
-      dataRevision.bump();
       assistantStore.clear();
     } finally {
       undoing = false;

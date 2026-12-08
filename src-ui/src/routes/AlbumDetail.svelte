@@ -110,25 +110,24 @@
         toasts.info("Those photos are already in Trash");
         return;
       }
-      photoVisibility.markTrashed(ids);
+      const dropSet = new Set(result.changed_ids);
       photos = photos.filter((p) => !dropSet.has(p.id));
       albumPhotoIds = albumPhotoIds.filter((photoId) => !dropSet.has(photoId));
-      browseContext.remove(ids);
+      browseContext.remove(result.changed_ids);
       selection.clear();
       toasts.undoable(
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
-          await trash.restore(ids, session);
-          photoVisibility.markRestored(ids);
+          const restored = await trash.restore(result.changed_ids, session);
           if (!mounted || albumId !== id) return;
           const next = photos.slice();
-          for (const e of snapshot) {
+          for (const e of snapshot.filter((entry) => restored.changed_ids.includes(entry.photo.id))) {
             const at = Math.min(e.idx, next.length);
             next.splice(at, 0, e.photo);
           }
           photos = next;
           const nextIds = albumPhotoIds.slice();
-          for (const e of idSnapshot) {
+          for (const e of idSnapshot.filter((entry) => restored.changed_ids.includes(entry.photoId))) {
             if (!nextIds.includes(e.photoId)) {
               const at = Math.min(e.idx, nextIds.length);
               nextIds.splice(at, 0, e.photoId);

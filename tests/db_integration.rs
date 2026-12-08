@@ -294,6 +294,27 @@ fn test_v14_to_latest_migration_creates_v15_composite_indexes() {
             user_confirmed INTEGER DEFAULT 0,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE photo_inferred_identities (
+            id INTEGER PRIMARY KEY,
+            photo_id INTEGER NOT NULL,
+            cluster_id INTEGER NOT NULL,
+            source_photo_id INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            is_inferred BOOLEAN DEFAULT TRUE,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE,
+            FOREIGN KEY (cluster_id) REFERENCES face_clusters(id) ON DELETE CASCADE,
+            FOREIGN KEY (source_photo_id) REFERENCES photos(id) ON DELETE CASCADE,
+            UNIQUE(photo_id, cluster_id)
+        );
+        CREATE TABLE memory_blocks (
+            id              INTEGER PRIMARY KEY,
+            kind            TEXT NOT NULL,      -- 'person' (v1); 'date_range' future
+            target_key      TEXT NOT NULL,      -- cluster_id as string, or "MM-DD..MM-DD"
+            created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(kind, target_key)
+        );
         CREATE TABLE trash (
             id INTEGER PRIMARY KEY,
             photo_id INTEGER NOT NULL UNIQUE,

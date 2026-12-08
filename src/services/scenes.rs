@@ -159,15 +159,15 @@ const PROMPTS: &[(Option<Scene>, &str)] = &[
     ),
     (Some(Scene::Birthday), "cutting a birthday cake"),
     (Some(Scene::Wedding), "a wedding ceremony"),
-    (
-        Some(Scene::Wedding),
-        "a bride and groom",
-    ),
+    (Some(Scene::Wedding), "a bride and groom"),
     (
         Some(Scene::Festival),
         "a festival celebration with lights and decorations",
     ),
-    (Some(Scene::Festival), "a religious festival with decorations"),
+    (
+        Some(Scene::Festival),
+        "a religious festival with decorations",
+    ),
     (Some(Scene::Festival), "festival lamps and fireworks"),
     (Some(Scene::Festival), "a colourful festive decoration"),
     (Some(Scene::Festival), "a festive celebration in the street"),

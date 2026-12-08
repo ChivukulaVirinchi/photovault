@@ -72,18 +72,14 @@
     if (!confirm("Trash all non-best?")) return;
     const seq = loadSeq;
     const groupId = id;
-    const trashedIds = group.members
-      .filter((m) => !m.is_suggested_best)
-      .map((m) => m.photo_id);
-    const session = libraryStore.session;
     try {
       actionBusy = true;
-      await bursts.trashNonBest(groupId, session);
+      const session = libraryStore.session;
+      const result = await bursts.trashNonBest(groupId, session);
       if (session !== libraryStore.session) return;
       routeCache.invalidate("bursts");
       if (!mounted || seq !== loadSeq || groupId !== id) return;
-      photoVisibility.markTrashed(trashedIds);
-      browseContext.remove(trashedIds);
+      browseContext.remove(result.changed_ids);
       window.location.hash = "/bursts";
     } catch (e) {
       if (mounted && seq === loadSeq && groupId === id) error = commandErrorMessage(e);

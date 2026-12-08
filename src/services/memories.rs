@@ -408,47 +408,32 @@ pub fn generate_for_today_cached(
     today: NaiveDate,
 ) -> Result<Vec<MemoryCard>, String> {
     static CACHE: std::sync::Mutex<Option<(String, Vec<MemoryCard>)>> = std::sync::Mutex::new(None);
-    let key = cache_key(conn, today).map_err(|e| format!("Memories cache key failed: {e}"))?;
+    let Some(path) = conn.path().filter(|path| !path.is_empty()) else {
+        return generate_for_today(conn, today);
+    };
+    let key =
+        cache_key(conn, path, today).map_err(|e| format!("Memories cache key failed: {e}"))?;
     if let Some((cached_key, cards)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if *cached_key == key {
             return Ok(cards.clone());
         }
     }
     let cards = generate_for_today(conn, today)?;
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, cards.clone()));
+    if cache_key(conn, path, today).ok().as_ref() == Some(&key) {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, cards.clone()));
+    }
     Ok(cards)
 }
 
-/// Changes whenever anything memories are built from changes: photos
-/// (added, trashed, favourited, dated, placed), faces and their people,
-/// names, and hidden people.
-fn cache_key(conn: &Connection, today: NaiveDate) -> SqliteResult<String> {
-    let fingerprint: String = conn.query_row(
-        r#"SELECT
-             (SELECT count(*) || ':' || ifnull(max(id), 0) || ':' || total(is_trashed) || ':'
-                     || total(is_favorite) || ':' || count(location_city) || ':' || count(date_taken)
-              FROM photos)
-             -- Only faces that belong to someone shape memories. Counting
-             -- every face made each one found mid-scan rebuild them all.
-             || '|' || (SELECT count(*) || ':' || total(cluster_id) || ':' || total(id)
-                        FROM faces WHERE cluster_id IS NOT NULL)
-             || '|' || (SELECT ifnull(group_concat(id || '=' || name), '') FROM face_clusters
-                        WHERE name IS NOT NULL)
-             || '|' || (SELECT count(*) || ':' || ifnull(max(id), 0) FROM memory_blocks)
-             || '|' || ifnull((SELECT value FROM library_meta WHERE key = 'taste.key'), '')
-             || '|' || (SELECT count(*) FROM photo_quality)
-             || '|' || (SELECT count(*) FROM photo_scenes)
-             || '|' || (SELECT count(*) FROM photo_concepts)
-             || '|' || (SELECT count(*) FROM written_titles)
-             || '|' || (SELECT ifnull(group_concat(cluster_id || ':' || set_aside || is_you
-                                                   || ifnull(birthday, '')), '')
-                        FROM person_marks)"#,
+fn cache_key(conn: &Connection, path: &str, today: NaiveDate) -> SqliteResult<String> {
+    let (revision, taste): (i64, String) = conn.query_row(
+        "SELECT revision, COALESCE((SELECT value FROM library_meta WHERE key = 'taste.key'), '')
+         FROM memories_revision WHERE id = 1",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(format!(
-        "{}|{today}|{fingerprint}|{:?}",
-        conn.path().unwrap_or(""),
+        "{path}|{today}|{revision}|{taste}|{:?}",
         crate::services::album_suggestions::home_override()
     ))
 }
@@ -1696,15 +1681,21 @@ mod tests {
 
     #[test]
     fn cached_cards_follow_library_changes() {
-        let conn = fresh_db();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_for_drive(dir.path()).unwrap();
+        crate::db::create_schema(&db.conn).unwrap();
+        let conn = &db.conn;
         for id in 1..=4 {
-            insert_photo(&conn, id, "2022-04-15 10:00:00");
+            insert_photo(conn, id, "2022-04-15 10:00:00");
         }
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
-        assert_eq!(generate_for_today_cached(&conn, today).unwrap().len(), 1);
-        conn.execute("UPDATE photos SET is_trashed = TRUE WHERE id = 1", [])
-            .unwrap();
-        assert!(generate_for_today_cached(&conn, today).unwrap().is_empty());
+        assert_eq!(generate_for_today_cached(conn, today).unwrap().len(), 1);
+        conn.execute(
+            "UPDATE photos SET date_taken = '2022-04-16 10:00:00' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert!(generate_for_today_cached(conn, today).unwrap().is_empty());
     }
 
     #[test]

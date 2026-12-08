@@ -118,6 +118,24 @@ impl<'a> FaceRepo<'a> {
         Ok(None)
     }
 
+    pub fn get_cluster(&self, id: i64) -> SqliteResult<Option<FaceClusterRecord>> {
+        self.conn.query_row(
+            "SELECT id, name, representative_face_id, photo_count FROM face_clusters WHERE id = ?1",
+            [id],
+            Self::read_cluster,
+        ).optional()
+    }
+
+    fn read_cluster(row: &rusqlite::Row<'_>) -> SqliteResult<FaceClusterRecord> {
+        Ok(FaceClusterRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            representative_face_id: row.get(2)?,
+            photo_count: row.get(3)?,
+            face_thumbnail_path: None,
+        })
+    }
+
     pub fn get_all_clusters(&self) -> SqliteResult<Vec<FaceClusterRecord>> {
         let mut stmt = self.conn.prepare(
             r#"
@@ -127,15 +145,7 @@ impl<'a> FaceRepo<'a> {
             "#,
         )?;
 
-        let rows = stmt.query_map([], |row| {
-            Ok(FaceClusterRecord {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                representative_face_id: row.get(2)?,
-                photo_count: row.get(3)?,
-                face_thumbnail_path: None, // Set after query using drive path
-            })
-        })?;
+        let rows = stmt.query_map([], Self::read_cluster)?;
 
         let mut clusters = Vec::new();
         for row in rows {
@@ -147,7 +157,10 @@ impl<'a> FaceRepo<'a> {
 
     pub fn get_gallery_embeddings(&self) -> SqliteResult<Vec<GalleryEmbedding>> {
         let mut stmt = self.conn.prepare(
-            "SELECT cluster_id, face_id, embedding FROM person_gallery_embeddings ORDER BY cluster_id",
+            "SELECT g.cluster_id, g.face_id, g.embedding FROM person_gallery_embeddings g
+             JOIN faces f ON f.id = g.face_id AND f.cluster_id = g.cluster_id
+             JOIN photos p ON p.id = f.photo_id AND p.is_trashed = FALSE
+             ORDER BY g.cluster_id",
         )?;
 
         let rows = stmt.query_map([], |row| {
@@ -580,6 +593,32 @@ impl<'a> FaceRepo<'a> {
             faces.push(row?);
         }
         Ok(faces)
+    }
+
+    pub fn review_faces_by_id(
+        &self,
+        cluster_id: i64,
+        ids: &[i64],
+    ) -> SqliteResult<Vec<FaceDetail>> {
+        let ids = serde_json::to_string(ids)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.id, f.photo_id, f.cluster_id, f.confidence, f.user_confirmed
+             FROM json_each(?1) ids JOIN faces f ON f.id = ids.value
+             JOIN photos p ON p.id = f.photo_id
+             WHERE f.cluster_id = ?2 AND f.user_confirmed = 0 AND p.is_trashed = FALSE
+             ORDER BY ids.key",
+        )?;
+        let rows = stmt.query_map(params![ids, cluster_id], |row| {
+            Ok(FaceDetail {
+                face_id: row.get(0)?,
+                photo_id: row.get(1)?,
+                cluster_id: row.get(2)?,
+                confidence: row.get(3)?,
+                user_confirmed: row.get(4)?,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Recently detected faces that are not assigned to a person yet.

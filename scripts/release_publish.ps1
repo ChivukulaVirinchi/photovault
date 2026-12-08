@@ -1,5 +1,3 @@
-$ErrorActionPreference = "Stop"
-
 param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
@@ -13,13 +11,14 @@ param(
     [switch]$SkipChecksumsVerification
 )
 
+$ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $RepoRoot
 
-if ($Version -notmatch '^v\d+\.\d+\.\d+(-rc\d+)?$') {
-    throw "Version must match vX.Y.Z or vX.Y.Z-rcN"
+if ($Version -notmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') {
+    throw "Version must match vX.Y.Z or vX.Y.Z-rc.N"
 }
 
 function Require-Command([string]$Name) {

@@ -2,7 +2,7 @@
   import { countOf } from "../lib/format";
   import { photoLabel } from "../lib/a11y";
   import { ignoreShortcut } from "../lib/keys";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { commandErrorMessage } from "../lib/api";
   import { people, trash, type FaceDetailDto } from "../lib/api/all";
   import { toasts } from "../lib/stores/toast.svelte";
@@ -48,6 +48,7 @@
   let loadingMore = $state(false);
   let scrollEl = $state<HTMLDivElement | undefined>(undefined);
   let verifyBusy = $state(false);
+  let refreshRequested = $state(false);
   let actionBusy = $state(false);
   let loadSeq = 0;
   let mounted = true;
@@ -113,25 +114,24 @@
         toasts.info("Those photos are already in Trash");
         return;
       }
-      photoVisibility.markTrashed(ids);
+      const dropSet = new Set(result.changed_ids);
       photos = photos.filter((p) => !dropSet.has(p.id));
       personPhotoIds = personPhotoIds.filter((photoId) => !dropSet.has(photoId));
-      browseContext.remove(ids);
+      browseContext.remove(result.changed_ids);
       selection.clear();
       toasts.undoable(
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
-          await trash.restore(ids, session);
-          photoVisibility.markRestored(ids);
+          const restored = await trash.restore(result.changed_ids, session);
           if (!mounted || personId !== id) return;
           const next = photos.slice();
-          for (const e of snapshot) {
+          for (const e of snapshot.filter((entry) => restored.changed_ids.includes(entry.photo.id))) {
             const at = Math.min(e.idx, next.length);
             next.splice(at, 0, e.photo);
           }
           photos = next;
           const nextIds = personPhotoIds.slice();
-          for (const e of idSnapshot) {
+          for (const e of idSnapshot.filter((entry) => restored.changed_ids.includes(entry.photoId))) {
             if (!nextIds.includes(e.photoId)) {
               const at = Math.min(e.idx, nextIds.length);
               nextIds.splice(at, 0, e.photoId);
@@ -243,15 +243,8 @@
     if (scrollEl && resizeObserver) resizeObserver.observe(scrollEl);
     const detachVirtual = galleryVirtual.attach();
     window.addEventListener("keydown", onGlobalKey);
-    // Regrouping can move this person under another id, or change their
-    // photos: follow them, and show what changed.
     const regrouped = events.onPeopleRegrouped(() => {
-      if (!mounted || actionBusy || verifyBusy) return;
-      void people.get(id).then((found) => {
-        if (!mounted || followed(found)) return;
-        if (found.photo_count !== person?.photo_count) void load();
-        else person = found;
-      }).catch(() => {});
+      if (mounted) refreshRequested = true;
     });
     return () => {
       void regrouped.then((off) => off());
@@ -272,25 +265,27 @@
     return true;
   }
 
-  async function load() {
+  async function load(background = false) {
     const seq = ++loadSeq;
     const personId = id;
     error = null;
-    scrollRestored = false;
+    if (!background) scrollRestored = false;
     loadingMore = false;
     verifyBusy = false;
     actionBusy = false;
-    person = null;
-    photos = [];
-    personPhotoIds = [];
-    unconfirmedFaces = [];
-    showAddDialog = false;
-    showMergeDialog = false;
-    showReassignDialog = null;
-    showKSimilarDialog = false;
-    nextCursor = null;
-    hasMore = false;
-    selection.clear();
+    if (!background) {
+      person = null;
+      photos = [];
+      personPhotoIds = [];
+      unconfirmedFaces = [];
+      showAddDialog = false;
+      showMergeDialog = false;
+      showReassignDialog = null;
+      showKSimilarDialog = false;
+      nextCursor = null;
+      hasMore = false;
+      selection.clear();
+    }
     try {
       const nextPerson = await people.get(personId);
       if (!mounted || seq !== loadSeq) return;
@@ -303,7 +298,7 @@
       if (!mounted || seq !== loadSeq) return;
       const firstIds = photoPage.items.map((p) => p.id);
       person = nextPerson;
-      editName = nextPerson.name ?? "";
+      if (!editing) editName = nextPerson.name ?? "";
       photos = photoPage.items;
       personPhotoIds = firstIds;
       nextCursor = photoPage.next_cursor;
@@ -372,9 +367,6 @@
         if (!mounted || seq !== loadSeq || personId !== id || !face) return;
         void refreshDoubts(seq, personId);
       });
-      // One answer can settle others: a confirmed face vouches for the ones
-      // like it, and a "no" takes its lookalikes along.
-      void refreshDoubts(seq, personId);
     } catch (e) { if (mounted && seq === loadSeq && personId === id) error = commandErrorMessage(e); }
     finally { if (mounted && seq === loadSeq && personId === id) verifyBusy = false; }
   }
@@ -457,7 +449,13 @@
     }
   }
 
-  $effect(() => { void id; load(); });
+  $effect(() => { void id; untrack(() => void load()); });
+
+  $effect(() => {
+    if (!refreshRequested || actionBusy || verifyBusy) return;
+    refreshRequested = false;
+    untrack(() => void load(true));
+  });
 </script>
 
 <svelte:window

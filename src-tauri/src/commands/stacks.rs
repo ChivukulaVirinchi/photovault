@@ -36,11 +36,6 @@ pub struct StackRefreshDto {
     pub stacks_found: u64,
 }
 
-#[derive(Debug, Serialize)]
-pub struct StackCountResultDto {
-    pub count: u64,
-}
-
 #[tauri::command]
 pub async fn stacks_get(
     state: State<'_, AppState>,
@@ -137,10 +132,11 @@ pub async fn stacks_unstack(state: State<'_, AppState>, args: StackIdArgs) -> Co
 #[tauri::command]
 pub async fn stacks_trash_others(
     state: State<'_, AppState>,
-    args: StackIdArgs,
-) -> CommandResult<StackCountResultDto> {
+    args: super::trash::StackTrashArgs,
+) -> CommandResult<super::trash::TrashCountDto> {
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    super::trash::validate_library_session(lib.session_id, args.library_session_id)?;
     let db = lib.db.lock().await;
     let repo = PhotoStackRepo::new(&db.conn);
     if repo.get_stack(args.id)?.is_none() {
@@ -152,9 +148,12 @@ pub async fn stacks_trash_others(
             reason: "stack has no non-cover photos to trash".into(),
         });
     }
-    let count = smriti::services::trash::TrashService::trash_photos(&db.conn, &to_trash)? as u64;
-    repo.delete_stack(args.id)?;
-    Ok(StackCountResultDto { count })
+    let tx = db.conn.unchecked_transaction()?;
+    let changed_ids = smriti::services::trash::TrashService::trash_photo_ids_tx(&tx, &to_trash)?;
+    PhotoStackRepo::new(&tx).delete_stack(args.id)?;
+    let result = super::trash::TrashCountDto::from_changed(&tx, changed_ids)?;
+    tx.commit()?;
+    Ok(result)
 }
 
 #[tauri::command]

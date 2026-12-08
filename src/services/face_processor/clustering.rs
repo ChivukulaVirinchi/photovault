@@ -6,7 +6,6 @@ impl FaceProcessor {
     pub fn run_clustering(
         face_repo: &FaceRepo,
         clustering_threshold: f32,
-        _resolver_weights: crate::ml::ResolverWeights,
     ) -> Result<usize, String> {
         let started = std::time::Instant::now();
         // People changed while it worked (the user merged or corrected
@@ -18,12 +17,6 @@ impl FaceProcessor {
                 other => break other?,
             }
         };
-        face_repo
-            .refresh_all_galleries()
-            .map_err(|e| format!("Failed to refresh galleries: {}", e))?;
-        face_repo
-            .normalize_cluster_stats()
-            .map_err(|e| format!("Failed to refresh people counts: {}", e))?;
         tracing::info!(
             "Face grouping: {} people seen more than once, in {:.1}s",
             groups,

@@ -29,7 +29,7 @@
     const q = filter.trim().toLowerCase();
     // Named people first: they're who a face usually turns out to be.
     return all
-      .filter((c) => c.id !== source.id && (!q || (c.name ?? "").toLowerCase().includes(q)))
+      .filter((c) => c.id !== source.id && (!q || (c.name ?? `Person ${c.id}`).toLowerCase().includes(q)))
       .sort((a, b) => Number(!!b.name) - Number(!!a.name) || b.photo_count - a.photo_count);
   });
 
@@ -113,7 +113,7 @@
                 <Users size={14} strokeWidth={1.75} />
               {/if}
             </span>
-            <span class="name">{c.name ?? "Unnamed"}</span>
+            <span class="name">{c.name ?? `Person ${c.id}`}</span>
             <span class="count mono">{c.photo_count}</span>
           </button>
         </li>

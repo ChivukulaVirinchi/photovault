@@ -277,7 +277,7 @@ pub async fn map_pins_all(state: State<'_, AppState>) -> CommandResult<Vec<MapPi
            AND gps_latitude  IS NOT NULL
            AND gps_longitude IS NOT NULL
          ORDER BY date_taken DESC
-        LIMIT 100000
+        LIMIT 20000
         "#,
         )?;
         let pins = stmt

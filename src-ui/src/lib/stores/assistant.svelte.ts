@@ -1,3 +1,5 @@
+import { photoVisibility } from "./photoVisibility.svelte";
+import { libraryStore } from "./library.svelte";
 import { assistant, type AssistantRun } from "../api/all";
 
 export interface AssistantActivityEvent {
@@ -122,11 +124,16 @@ class AssistantStore {
     const preview = this.run?.preview;
     if (!this.run || !preview) return;
     const seq = ++this.seq;
+    const session = libraryStore.session;
     this.busy = true;
     this.error = null;
     try {
       const nextRun = await assistant.approve(this.run.run_id, preview.approval_id);
-      if (seq !== this.seq) return;
+      photoVisibility.apply(nextRun.trashed_photo_ids, true, session);
+      if (nextRun.trashed_photo_ids.length && session === libraryStore.session) {
+        void libraryStore.refresh();
+      }
+      if (seq !== this.seq || session !== libraryStore.session) return;
       this.run = nextRun;
       this.activity = mergeActivity(this.activity, this.run.activity);
       if (this.run.album_id) window.location.hash = `/album?id=${this.run.album_id}`;

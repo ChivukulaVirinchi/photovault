@@ -642,7 +642,9 @@ fn shown_album_name(name: &str) -> &str {
             if !head.trim().is_empty()
                 && tail.contains(',')
                 && tail.trim_end().len() >= 4
-                && tail.trim_end()[tail.trim_end().len() - 4..].chars().all(|c| c.is_ascii_digit()) =>
+                && tail.trim_end()[tail.trim_end().len() - 4..]
+                    .chars()
+                    .all(|c| c.is_ascii_digit()) =>
         {
             head.trim_end()
         }
@@ -863,7 +865,10 @@ mod tests {
 
     #[test]
     fn album_names_lose_a_repeated_date() {
-        assert_eq!(shown_album_name("A day in Prayagraj · Feb 01, 2025"), "A day in Prayagraj");
+        assert_eq!(
+            shown_album_name("A day in Prayagraj · Feb 01, 2025"),
+            "A day in Prayagraj"
+        );
         assert_eq!(shown_album_name("Mum · Dad"), "Mum · Dad");
         assert_eq!(shown_album_name("bangalore"), "bangalore");
     }
@@ -938,7 +943,8 @@ mod tests {
         )
         .unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
-        conn.execute_batch("UPDATE photos SET is_favorite = TRUE;").unwrap();
+        conn.execute_batch("UPDATE photos SET is_favorite = TRUE;")
+            .unwrap();
         let suggestions = suggestions_for_today(&conn, today).unwrap();
         assert_eq!(suggestions.len(), 1);
         assert!(!suggestions[0].photo_ids.contains(&2));

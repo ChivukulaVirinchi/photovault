@@ -406,3 +406,36 @@ fn same_person_asks_about_close_people_and_remembers_the_answer() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn unmerge_preserves_a_later_name_and_restores_inferred_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = smriti::db::Database::open_for_drive(dir.path()).unwrap();
+    smriti::db::create_schema(&db.conn).unwrap();
+    db.conn
+        .execute_batch(
+            "INSERT INTO photos (id, file_path, file_name, file_hash, file_size) VALUES
+             (1,'source.jpg','source.jpg','a',1), (2,'inferred.jpg','inferred.jpg','b',1);
+         INSERT INTO face_clusters (id, name) VALUES (10,'Alice'), (20,NULL);
+         INSERT INTO photo_inferred_identities (photo_id, cluster_id, source_photo_id, confidence)
+             VALUES (2,10,1,0.75);",
+        )
+        .unwrap();
+    let repo = FaceRepo::new(&db.conn);
+    let receipt = repo.merge_clusters(10, 20).unwrap().unwrap();
+    repo.name_cluster(20, "Renamed").unwrap();
+    repo.unmerge_clusters(&receipt).unwrap();
+    assert_eq!(
+        repo.get_cluster(20).unwrap().unwrap().name.as_deref(),
+        Some("Renamed")
+    );
+    let inferred: i64 = db
+        .conn
+        .query_row(
+            "SELECT cluster_id FROM photo_inferred_identities WHERE photo_id = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(inferred, 10);
+}

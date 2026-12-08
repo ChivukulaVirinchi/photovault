@@ -126,22 +126,23 @@ pub struct TrashPhotoIdsArgs {
     pub library_session_id: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct StackTrashArgs {
+    pub id: i64,
+    pub library_session_id: Option<u64>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct TrashSessionArgs {
     #[serde(default)]
     pub library_session_id: Option<u64>,
 }
 
-fn validate_library_session(state: &AppState, expected: Option<u64>) -> CommandResult<()> {
-    if let Some(expected) = expected {
-        let actual = state
-            .active_session
-            .load(std::sync::atomic::Ordering::Acquire);
-        if actual != expected {
-            return Err(CommandError::Conflict {
-                reason: "library changed; retry the operation on the current library".into(),
-            });
-        }
+pub(super) fn validate_library_session(actual: u64, expected: Option<u64>) -> CommandResult<()> {
+    if expected.is_some_and(|expected| expected != actual) {
+        return Err(CommandError::Conflict {
+            reason: "library changed; retry the operation on the current library".into(),
+        });
     }
     Ok(())
 }
@@ -149,6 +150,21 @@ fn validate_library_session(state: &AppState, expected: Option<u64>) -> CommandR
 #[derive(Debug, serde::Serialize)]
 pub struct TrashCountDto {
     pub count: u64,
+    pub changed_ids: Vec<i64>,
+    pub photo_count: i64,
+}
+
+impl TrashCountDto {
+    pub(super) fn from_changed(
+        conn: &rusqlite::Connection,
+        changed_ids: Vec<i64>,
+    ) -> CommandResult<Self> {
+        Ok(Self {
+            count: changed_ids.len() as u64,
+            changed_ids,
+            photo_count: smriti::db::photo_repo::PhotoRepo::new(conn).count()?,
+        })
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -164,13 +180,13 @@ pub async fn trash_trash_photos(
     state: State<'_, AppState>,
     args: TrashPhotoIdsArgs,
 ) -> CommandResult<TrashCountDto> {
-    validate_library_session(&state, args.library_session_id)?;
     let photo_ids = normalize_bulk_photo_ids(args.photo_ids)?;
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    validate_library_session(lib.session_id, args.library_session_id)?;
     let db = lib.db.lock().await;
-    let n = TrashService::trash_photos(&db.conn, &photo_ids)? as u64;
-    Ok(TrashCountDto { count: n })
+    let changed_ids = TrashService::trash_photo_ids(&db.conn, &photo_ids)?;
+    TrashCountDto::from_changed(&db.conn, changed_ids)
 }
 
 #[tauri::command]
@@ -178,13 +194,13 @@ pub async fn trash_restore(
     state: State<'_, AppState>,
     args: TrashPhotoIdsArgs,
 ) -> CommandResult<TrashCountDto> {
-    validate_library_session(&state, args.library_session_id)?;
     let photo_ids = normalize_bulk_photo_ids(args.photo_ids)?;
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    validate_library_session(lib.session_id, args.library_session_id)?;
     let db = lib.db.lock().await;
-    let n = TrashService::restore_photos(&db.conn, &photo_ids)? as u64;
-    Ok(TrashCountDto { count: n })
+    let changed_ids = TrashService::restore_photo_ids(&db.conn, &photo_ids)?;
+    TrashCountDto::from_changed(&db.conn, changed_ids)
 }
 
 #[tauri::command]
@@ -198,11 +214,11 @@ pub async fn trash_permanent_delete(
     // operation.
     let _lifecycle = state.library_lifecycle.lock().await;
     let _delete_lock = DELETE_LOCK.lock().await;
-    validate_library_session(&state, args.library_session_id)?;
     let photo_ids = normalize_bulk_photo_ids(args.photo_ids)?;
     let drive_root = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        validate_library_session(lib.session_id, args.library_session_id)?;
         lib.drive_root.clone()
     };
     let db_path = smriti::db::db_path_for(&drive_root);
@@ -235,10 +251,10 @@ pub async fn trash_empty(
     let _delete_lock = DELETE_LOCK.lock().await;
     // Empty-trash has no IDs, but it is still bound to the session that
     // initiated it so a queued request can never empty a newly opened drive.
-    validate_library_session(&state, args.library_session_id)?;
     let drive_root = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        validate_library_session(lib.session_id, args.library_session_id)?;
         lib.drive_root.clone()
     };
     let db_path = smriti::db::db_path_for(&drive_root);

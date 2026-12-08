@@ -160,26 +160,14 @@ pub struct DuplicatesGroupActionArgs {
     pub library_session_id: u64,
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct CountResultDto {
-    pub count: u64,
-}
-
 #[tauri::command]
 pub async fn duplicates_trash_others(
     state: State<'_, AppState>,
     args: DuplicatesGroupActionArgs,
-) -> CommandResult<CountResultDto> {
-    let actual = state
-        .active_session
-        .load(std::sync::atomic::Ordering::Acquire);
-    if actual != args.library_session_id {
-        return Err(CommandError::Conflict {
-            reason: "library changed; retry the operation on the current library".into(),
-        });
-    }
+) -> CommandResult<super::trash::TrashCountDto> {
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    super::trash::validate_library_session(lib.session_id, Some(args.library_session_id))?;
     let db = lib.db.lock().await;
     let repo = DuplicateRepo::new(&db.conn);
     if !duplicate_group_exists(&repo, args.group_id)? {
@@ -192,13 +180,14 @@ pub async fn duplicates_trash_others(
         });
     }
     let tx = db.conn.unchecked_transaction()?;
-    let trashed = smriti::services::trash::TrashService::trash_photos_tx(&tx, &to_trash)? as u64;
+    let changed_ids = smriti::services::trash::TrashService::trash_photo_ids_tx(&tx, &to_trash)?;
     tx.execute(
         "DELETE FROM duplicate_groups WHERE id = ?1",
         params![args.group_id],
     )?;
+    let result = super::trash::TrashCountDto::from_changed(&tx, changed_ids)?;
     tx.commit()?;
-    Ok(CountResultDto { count: trashed })
+    Ok(result)
 }
 
 #[tauri::command]

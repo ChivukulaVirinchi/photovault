@@ -1881,7 +1881,7 @@ pub(crate) async fn run_post_scan_pipeline(
 
 /// Bumped when the automatic duplicate/burst detection changes enough
 /// that every library should run it again once.
-const DETECTION_VERSION: &str = "3";
+const DETECTION_VERSION: &str = "4";
 
 /// Whether the automatic detections are missing or stale. Clears
 /// fingerprints from an older hash (and their unreviewed groups) on the way.
@@ -2074,13 +2074,13 @@ async fn run_post_scan_detection(
 
         let drive_for_bursts = drive_root.clone();
         let cancel_bursts = cancel.clone();
-        let groups = tokio::task::spawn_blocking(move || -> u64 {
+        let groups = tokio::task::spawn_blocking(move || -> Option<u64> {
             let conn = match smriti::db::open_secondary(&smriti::db::db_path_for(&drive_for_bursts))
             {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::error!("post-scan bursts: open secondary DB failed: {}", e);
-                    return 0;
+                    return None;
                 }
             };
             let cfg = smriti::config::AppConfig::load();
@@ -2091,14 +2091,19 @@ async fn run_post_scan_detection(
             let detector = smriti::services::burst_detector::BurstDetector::new(burst_cfg);
             let thumbs_root = smriti::services::cache_location::thumbnails_dir(&drive_for_bursts)
                 .join("small/v2");
-            let groups =
-                match detector.find_bursts(&conn, Some(&drive_for_bursts), Some(&thumbs_root)) {
-                    Ok(groups) => groups,
-                    Err(e) => {
-                        tracing::error!("post-scan bursts: scan failed: {}", e);
-                        return 0;
-                    }
-                };
+            let groups = match detector.find_bursts_with_progress(
+                &conn,
+                Some(&drive_for_bursts),
+                Some(&thumbs_root),
+                Some(&cancel_bursts),
+                |_| {},
+            ) {
+                Ok(groups) => groups,
+                Err(e) => {
+                    tracing::error!("post-scan bursts: scan failed: {}", e);
+                    return None;
+                }
+            };
             let triples: Vec<(String, String, Vec<i64>)> = groups
                 .iter()
                 .map(|g| {
@@ -2111,31 +2116,31 @@ async fn run_post_scan_detection(
                 .collect();
             let repo = smriti::db::burst_repo::BurstRepo::new(&conn);
             if cancel_bursts.load(std::sync::atomic::Ordering::Relaxed) {
-                return 0;
+                return None;
             }
             match repo.sync_burst_groups(&triples) {
-                Ok(_) => groups.len() as u64,
+                Ok(_) => Some(groups.len() as u64),
                 Err(e) => {
                     tracing::error!("post-scan bursts: persist failed: {}", e);
-                    0
+                    None
                 }
             }
         })
         .await
-        .unwrap_or(0);
+        .unwrap_or(None);
 
         emit(
             &app,
             EV_BURSTS_COMPLETE,
             BurstsCompleteDto {
                 job_id: job_id.clone(),
-                groups_found: groups,
+                groups_found: groups.unwrap_or_default(),
                 elapsed_ms: started.elapsed().as_millis() as u64,
             },
         );
         jobs::finish_job(&state, &job_id).await;
-        tracing::info!("post-scan: {} burst groups", groups);
-        if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!("post-scan: {} burst groups", groups.unwrap_or_default());
+        if groups.is_some() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
             let root = drive_root.clone();
             let _ = tokio::task::spawn_blocking(move || mark_detection_current(&root)).await;
         }

@@ -75,15 +75,6 @@ pub struct InsightsData {
     pub available_years: Vec<i32>,
 }
 
-/// Build a year filter clause. When `year` is Some, returns
-/// `" AND strftime('%Y', date_taken) = 'YYYY'"`. Otherwise empty.
-fn year_clause(year: Option<i32>) -> String {
-    match year {
-        Some(y) => format!(" AND strftime('%Y', date_taken) = '{}'", y),
-        None => String::new(),
-    }
-}
-
 fn normalized_datetime_sql(column: &str) -> String {
     format!(
         "CASE WHEN instr({0}, 'T') > 0 THEN replace(substr({0}, 1, 19), 'T', ' ') ELSE substr({0}, 1, 19) END",
@@ -93,12 +84,16 @@ fn normalized_datetime_sql(column: &str) -> String {
 
 /// Compute all insights data. Designed to run inside `spawn_blocking`.
 pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsData> {
-    let _legacy = year_clause(year);
     let dt = normalized_datetime_sql("date_taken");
-    let yc = match year {
-        Some(y) => format!(" AND strftime('%Y', {}) = '{}'", dt, y),
+    let year_filter = |column: &str| match year {
+        Some(y) => {
+            let normalized = normalized_datetime_sql(column);
+            let next = i64::from(y) + 1;
+            format!(" AND {column} >= '{y:04}' AND {column} < '{next:04}' AND strftime('%Y', {normalized}) = '{y:04}'")
+        }
         None => String::new(),
     };
+    let yc = year_filter("date_taken");
 
     // 1+2. Total photos + min/max date — collapsed into a single
     // SELECT. Three round-trips → one. The aggregations all share
@@ -130,7 +125,7 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
              JOIN photos p ON p.id = f.photo_id
              WHERE fc.id IN (SELECT cluster_id FROM known)
                AND p.is_trashed = FALSE{}",
-            yc.replace(&dt, &normalized_datetime_sql("p.date_taken")),
+            year_filter("p.date_taken"),
             known = crate::services::album_suggestions::KNOWN_PEOPLE_CTE,
         ),
         [],
@@ -145,7 +140,7 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
              JOIN album_photos ap ON ap.album_id = a.id
              JOIN photos p ON p.id = ap.photo_id
              WHERE p.is_trashed = FALSE{}",
-            yc.replace(&dt, &normalized_datetime_sql("p.date_taken"))
+            year_filter("p.date_taken")
         ),
         [],
         |row| row.get(0),
@@ -257,7 +252,7 @@ pub fn compute(conn: &Connection, year: Option<i32>) -> SqliteResult<InsightsDat
              GROUP BY fc.id
              ORDER BY cnt DESC
              LIMIT 10",
-            yc.replace(&dt, &normalized_datetime_sql("p.date_taken"))
+            year_filter("p.date_taken")
         ))?;
         let rows = stmt.query_map([], |row| {
             Ok(PersonStat {

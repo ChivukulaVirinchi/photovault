@@ -523,10 +523,7 @@ pub fn looking_back(base: &str, facts: &Facts) -> String {
     if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
         let away = facts.main_away_place().map(|p| p.city.as_str());
         let at_home = facts.main_place().is_some() && away.is_none();
-        return format!(
-            "{base}: {}",
-            lower_first(&scene.title(away, at_home))
-        );
+        return format!("{base}: {}", lower_first(&scene.title(away, at_home)));
     }
     if let Some(place) = facts.main_away_place() {
         return format!("{base}, in {}", place.city);
@@ -543,10 +540,7 @@ pub fn month_back(month: &str, year: i32, facts: &Facts) -> String {
     if let Some(scene) = facts.scene.filter(|s| s.is_occasion()) {
         let away = facts.main_away_place().map(|p| p.city.as_str());
         let at_home = facts.main_place().is_some() && away.is_none();
-        return format!(
-            "{}, {month} {year}",
-            scene.title(away, at_home)
-        );
+        return format!("{}, {month} {year}", scene.title(away, at_home));
     }
     if let Some(place) = facts.main_away_place() {
         return format!("{}, {month} {year}", place.city);
@@ -740,7 +734,13 @@ fn join(names: &[&str]) -> String {
     // Someone named "You" is the user: "with Amma and you".
     let names: Vec<&str> = names
         .iter()
-        .map(|n| if n.eq_ignore_ascii_case("you") { "you" } else { n })
+        .map(|n| {
+            if n.eq_ignore_ascii_case("you") {
+                "you"
+            } else {
+                n
+            }
+        })
         .collect();
     match names.as_slice() {
         [] => String::new(),
@@ -923,7 +923,10 @@ mod tests {
         facts.people = vec![("Meera".into(), 20)];
         facts.scene = Some(Scene::Birthday);
         let t = moment(&facts).title;
-        assert!(t.contains("birthday") && t.contains("Paris") && t.contains("Meera"), "{t}");
+        assert!(
+            t.contains("birthday") && t.contains("Paris") && t.contains("Meera"),
+            "{t}"
+        );
 
         facts.start = Some(at(2024, 12, 25, 10));
         facts.end = Some(at(2024, 12, 25, 12));
@@ -964,9 +967,20 @@ mod tests {
             ..facts
         };
         assert_eq!(gathering(&named).title, "Meera, Dev and three others");
-        let alone = Facts { faces: 1, ..Facts::default() };
-        let alone = Facts { start: Some(at(2024, 6, 8, 11)), end: Some(at(2024, 6, 9, 16)), ..alone };
-        assert!(!gathering(&alone).title.contains("people"), "{}", gathering(&alone).title);
+        let alone = Facts {
+            faces: 1,
+            ..Facts::default()
+        };
+        let alone = Facts {
+            start: Some(at(2024, 6, 8, 11)),
+            end: Some(at(2024, 6, 9, 16)),
+            ..alone
+        };
+        assert!(
+            !gathering(&alone).title.contains("people"),
+            "{}",
+            gathering(&alone).title
+        );
     }
 
     #[test]

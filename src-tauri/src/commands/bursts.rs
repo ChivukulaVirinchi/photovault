@@ -130,26 +130,14 @@ pub struct BurstsGroupActionArgs {
     pub library_session_id: u64,
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct BurstsCountResultDto {
-    pub count: u64,
-}
-
 #[tauri::command]
 pub async fn bursts_trash_non_best(
     state: State<'_, AppState>,
     args: BurstsGroupActionArgs,
-) -> CommandResult<BurstsCountResultDto> {
-    let actual = state
-        .active_session
-        .load(std::sync::atomic::Ordering::Acquire);
-    if actual != args.library_session_id {
-        return Err(CommandError::Conflict {
-            reason: "library changed; retry the operation on the current library".into(),
-        });
-    }
+) -> CommandResult<super::trash::TrashCountDto> {
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+    super::trash::validate_library_session(lib.session_id, Some(args.library_session_id))?;
     let db = lib.db.lock().await;
     let repo = BurstRepo::new(&db.conn);
     repo.ensure_suggested_best(args.group_id)?;
@@ -163,13 +151,14 @@ pub async fn bursts_trash_non_best(
         });
     }
     let tx = db.conn.unchecked_transaction()?;
-    let trashed = smriti::services::trash::TrashService::trash_photos_tx(&tx, &to_trash)? as u64;
+    let changed_ids = smriti::services::trash::TrashService::trash_photo_ids_tx(&tx, &to_trash)?;
     tx.execute(
         "DELETE FROM burst_groups WHERE id = ?1",
         params![args.group_id],
     )?;
+    let result = super::trash::TrashCountDto::from_changed(&tx, changed_ids)?;
     tx.commit()?;
-    Ok(BurstsCountResultDto { count: trashed })
+    Ok(result)
 }
 
 #[tauri::command]

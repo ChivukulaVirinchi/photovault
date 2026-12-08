@@ -22,7 +22,8 @@ fn main() {
         let _ = smriti::services::circle::you(&conn);
         let c = t.elapsed();
         let t = Instant::now();
-        let _ = smriti::services::title_writer::Moment::gather(&conn, "day_out", &ids, &facts, today);
+        let _ =
+            smriti::services::title_writer::Moment::gather(&conn, "day_out", &ids, &facts, today);
         let d = t.elapsed();
         let t = Instant::now();
         let home = smriti::services::album_suggestions::home(&conn).map(|(c, k, _, _)| (c, k));
@@ -31,6 +32,9 @@ fn main() {
         let _ = smriti::services::story::Facts::gather_with_home(&conn, &ids, home);
         let f = t.elapsed();
         eprintln!("home {e:?}, facts given home {f:?}");
-        eprintln!("{} photos: facts {a:?}, things {b:?}, you {c:?}, moment {d:?}", ids.len());
+        eprintln!(
+            "{} photos: facts {a:?}, things {b:?}, you {c:?}, moment {d:?}",
+            ids.len()
+        );
     }
 }

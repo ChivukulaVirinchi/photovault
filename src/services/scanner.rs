@@ -72,7 +72,7 @@ const WALKER_CHANNEL_DEPTH: usize = 1000;
 /// Bytes used for the fast-hash prefix. 64 KB is enough that JPEG/HEIC
 /// markers + first scanline diverge for distinct photos, while staying
 /// well within typical disk read-ahead (so it's effectively free).
-const FAST_HASH_PREFIX_BYTES: usize = 64 * 1024;
+pub(crate) const FAST_HASH_PREFIX_BYTES: usize = 64 * 1024;
 
 /// How often the stub writer emits a progress event (in files written).
 const STUB_PROGRESS_EVERY: u64 = 200;

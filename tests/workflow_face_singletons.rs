@@ -17,7 +17,6 @@ mod common;
 
 use rusqlite::params;
 
-use smriti::ml::ResolverWeights;
 use smriti::services::face_processor::FaceProcessor;
 
 const EMBEDDING_DIM: usize = 512;
@@ -106,8 +105,7 @@ fn every_unique_face_becomes_at_least_a_singleton_cluster() {
     );
 
     // Act: run the public clustering entry point.
-    let weights = ResolverWeights::default();
-    let result = FaceProcessor::run_clustering(&repo, 0.35, weights);
+    let result = FaceProcessor::run_clustering(&repo, 0.35);
     assert!(result.is_ok(), "run_clustering failed: {:?}", result);
 
     // Assert: each face has been promoted to its own singleton cluster.
@@ -133,8 +131,7 @@ fn clustering_an_empty_library_does_nothing_and_does_not_error() {
     let (_dir, db) = common::make_library();
     let repo = smriti::db::face_repo::FaceRepo::new(&db.conn);
 
-    let weights = ResolverWeights::default();
-    let result = FaceProcessor::run_clustering(&repo, 0.35, weights);
+    let result = FaceProcessor::run_clustering(&repo, 0.35);
     assert!(result.is_ok(), "empty-library clustering should succeed");
     assert_eq!(count_clusters(&db), 0, "no faces, no clusters");
 }
@@ -159,8 +156,7 @@ fn user_hidden_faces_do_not_get_resurrected_as_clusters() {
         )
         .unwrap();
 
-    let weights = ResolverWeights::default();
-    FaceProcessor::run_clustering(&repo, 0.35, weights).expect("run_clustering");
+    FaceProcessor::run_clustering(&repo, 0.35).expect("run_clustering");
 
     let visible_clusters = count_clusters(&db);
     assert_eq!(

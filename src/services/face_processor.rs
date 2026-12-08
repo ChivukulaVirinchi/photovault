@@ -13,9 +13,7 @@ use rayon::prelude::*;
 use crate::db::face_repo::FaceRepo;
 use crate::db::Database;
 use crate::db::InferredIdentityRepo;
-use crate::ml::{
-    FaceDetector, FaceEmbedder, FaceEmbedding, OnnxRuntime,
-};
+use crate::ml::{FaceDetector, FaceEmbedder, FaceEmbedding, OnnxRuntime};
 use crate::services::image_utils::apply_exif_orientation;
 use crate::services::path_util::safe_join_relative;
 
@@ -196,8 +194,7 @@ impl FaceProcessor {
 
         let total = unprocessed.len();
         if total == 0 {
-            let clusters_created =
-                Self::run_clustering(&face_repo, clustering_threshold, resolver_weights)?;
+            let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
             return Ok(FaceProcessingResult {
                 photos_processed: 0,
                 faces_detected: 0,
@@ -365,11 +362,7 @@ impl FaceProcessor {
                         photos_at_last_grouping = photos_processed;
                         faces_at_last_grouping = total_faces;
                         let repo = FaceRepo::new(&writer_db.conn);
-                        match FaceProcessor::run_clustering(
-                            &repo,
-                            clustering_threshold,
-                            writer_resolver_weights,
-                        ) {
+                        match FaceProcessor::run_clustering(&repo, clustering_threshold) {
                             Ok(n) => {
                                 tracing::info!("Mid-run grouping: {n} new people");
                                 chunks_flushed.fetch_add(1, Ordering::Relaxed);
@@ -841,8 +834,7 @@ impl FaceProcessor {
         }
 
         // ---- Stage 4: Clustering ----
-        let clusters_created =
-            Self::run_clustering(&face_repo, clustering_threshold, resolver_weights)?;
+        let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
 
         // Emit one final Done tick for the UI.
         if let Some(ref tx) = progress_tx {

@@ -479,7 +479,9 @@ impl SearchService {
         }
         let mut intent = Self::parse_smart_intent(conn, query)?;
         intent.semantic_photo_ids = semantic_photo_ids;
-        Self::finish_page(conn, query, intent, offset, limit)
+        let mut page = Self::finish_page(conn, query, intent, offset, limit)?;
+        page.results.photos_grouped = Self::group_by_date(page.results.photos.clone());
+        Ok(page)
     }
 
     /// One page of results, with visual search supplied by the caller:
@@ -540,7 +542,6 @@ impl SearchService {
         let (photos, has_more) = Self::search_smart_photos(conn, &intent, offset, limit)?;
 
         results.photo_ids = photos.iter().map(|r| r.photo_id).collect();
-        results.photos_grouped = Self::group_by_date(photos.clone());
         results.photos = photos;
         results.has_more = has_more;
 
@@ -1411,8 +1412,7 @@ impl SearchService {
     fn search_people(conn: &Connection, q: &str) -> SqliteResult<Vec<PersonHit>> {
         let like = format!("%{}%", q);
         // representative_face_id → relative `.photovault/faces/<id>.jpg`
-        // path. Mirrors face_repo::populate_face_thumbnails so the
-        // frontend's thumbUrl helper resolves the file uniformly.
+        // path for the frontend thumbnail resolver.
         let mut stmt = conn.prepare(
             r#"
             SELECT fc.id, fc.name, fc.photo_count, fc.representative_face_id

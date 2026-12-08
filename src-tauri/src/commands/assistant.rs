@@ -241,20 +241,22 @@ pub async fn assistant_approve(
     };
     emit_activity(&app, &state, &args.run_id, &library_root, label).await;
     let db = lib.db.lock().await;
-    let (album_id, response) = if trashing {
-        let moved = TrashService::trash_photos(&db.conn, &draft.photo_ids)?;
+    let (album_id, response, trashed_ids) = if trashing {
+        let moved = TrashService::trash_photo_ids(&db.conn, &draft.photo_ids)?;
         (
             None,
             format!(
                 "Moved {} to Trash. You can restore them from there.",
-                photos_count(moved)
+                photos_count(moved.len())
             ),
+            moved,
         )
     } else {
         let album_id = AssistantService::create_album(&db.conn, &draft)?;
         (
             Some(album_id),
             format!("Created album \"{}\".", draft.album_name),
+            Vec::new(),
         )
     };
     drop(db);
@@ -267,11 +269,7 @@ pub async fn assistant_approve(
         .ok_or_else(|| CommandError::not_found("assistant_run", &args.run_id))?;
     session.run.status = AssistantRunStatus::Completed;
     session.run.album_id = album_id;
-    session.run.trashed_photo_ids = if trashing {
-        draft.photo_ids.clone()
-    } else {
-        Vec::new()
-    };
+    session.run.trashed_photo_ids = trashed_ids;
     if trashing {
         session.current_result_ids.clear();
     }

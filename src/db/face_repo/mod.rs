@@ -9,8 +9,8 @@ mod write;
 
 use rusqlite::Connection;
 
-pub use undo::{FaceSnapshot, FaceState};
 pub(crate) use gallery::CLUSTER_STATS;
+pub use undo::{FaceSnapshot, FaceState};
 
 use crate::ml::FaceEmbedding;
 
@@ -65,7 +65,7 @@ pub struct PhotoFace {
 
 /// Face database repository
 /// What a merge changed, so it can be undone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MergeReceipt {
     pub source_id: i64,
     pub target_id: i64,
@@ -75,6 +75,13 @@ pub struct MergeReceipt {
     pub face_ids: Vec<i64>,
     /// The target was unnamed and took the source's name.
     pub target_took_name: bool,
+    pub source_user_kept: bool,
+    pub target_user_kept: bool,
+    pub source_marks: Option<(bool, bool, Option<String>)>,
+    pub target_marks: Option<(bool, bool, Option<String>)>,
+    pub merged_marks: Option<(bool, bool, Option<String>)>,
+    pub source_inferences: Vec<(i64, i64, f64, bool)>,
+    pub added_inference_ids: Vec<i64>,
 }
 
 pub struct FaceRepo<'a> {

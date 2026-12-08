@@ -102,13 +102,14 @@ async fn load_clusters_with_thumbnail_paths(
     drive_root: std::path::PathBuf,
     only: Option<i64>,
 ) -> CommandResult<Vec<FaceClusterRecord>> {
-    let mut clusters = {
+    let mut clusters: Vec<FaceClusterRecord> = {
         let db = db.lock().await;
-        FaceRepo::new(&db.conn).get_all_clusters()?
+        let repo = FaceRepo::new(&db.conn);
+        match only {
+            Some(id) => repo.get_cluster(id)?.into_iter().collect(),
+            None => repo.get_all_clusters()?,
+        }
     };
-    if let Some(id) = only {
-        clusters.retain(|c| c.id == id);
-    }
 
     let faces_dir = smriti::services::cache_location::faces_dir(&drive_root);
     let face_path = |face_id: i64| format!(".photovault/faces/{face_id}.jpg");
@@ -141,8 +142,7 @@ async fn load_clusters_with_thumbnail_paths(
         FaceRepo::new(&db.conn)
             .face_thumbnail_candidates(&missing, FACE_THUMBNAIL_FALLBACK_CANDIDATES)?
     };
-    let (clusters, representative_updates) = tauri::async_runtime::spawn_blocking(move || {
-        let mut representative_updates = Vec::new();
+    let clusters = tauri::async_runtime::spawn_blocking(move || {
         for cluster in &mut clusters {
             if cluster.face_thumbnail_path.is_some() {
                 continue;
@@ -158,21 +158,15 @@ async fn load_clusters_with_thumbnail_paths(
                 cluster.face_thumbnail_path = Some(face_path(face_id));
                 if cluster.representative_face_id != Some(face_id) {
                     cluster.representative_face_id = Some(face_id);
-                    representative_updates.push((cluster.id, face_id));
                 }
             }
         }
-        (clusters, representative_updates)
+        clusters
     })
     .await
     .map_err(|e| CommandError::Internal {
         message: format!("face thumbnail lookup worker failed: {e}"),
     })?;
-
-    if !representative_updates.is_empty() {
-        let db = db.lock().await;
-        FaceRepo::new(&db.conn).update_representative_faces(&representative_updates)?;
-    }
 
     Ok(clusters)
 }
@@ -264,70 +258,61 @@ pub async fn people_face_list(
 ) -> CommandResult<Page<FaceDetailDto>> {
     use smriti::db::face_repo::FaceStatus;
 
-    let lib_guard = state.library.read().await;
-    let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-    let db = lib.db.lock().await;
-    let repo = FaceRepo::new(&db.conn);
-
-    let status = match args.status.as_str() {
-        "confirmed" => FaceStatus::Confirmed,
-        "unconfirmed" => FaceStatus::Unconfirmed,
-        _ => FaceStatus::All,
+    let path = {
+        let library = state.library.read().await;
+        let lib = library.as_ref().ok_or(CommandError::LibraryClosed)?;
+        db_path_for(&lib.drive_root)
     };
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_secondary(&path)?;
+        let repo = FaceRepo::new(&conn);
 
-    let limit = args.limit.unwrap_or(50).clamp(1, 200) as usize;
-    let faces = if args.status == "doubtful" {
-        // Only the faces worth asking about, most doubtful first: a face
-        // that looks like the ones already confirmed isn't a question.
-        let order =
-            smriti::services::face_processor::regroup::doubtful_faces(&db.conn, args.person_id)?;
-        let mut by_id: std::collections::HashMap<i64, _> = repo
-            .get_faces_by_cluster(
-                args.person_id,
-                FaceStatus::Unconfirmed,
-                None,
-                usize::MAX >> 1,
-            )?
+        let status = match args.status.as_str() {
+            "confirmed" => FaceStatus::Confirmed,
+            "unconfirmed" => FaceStatus::Unconfirmed,
+            _ => FaceStatus::All,
+        };
+
+        let limit = args.limit.unwrap_or(50).clamp(1, 200) as usize;
+        let faces = if args.status == "doubtful" {
+            // Only the faces worth asking about, most doubtful first: a face
+            // that looks like the ones already confirmed isn't a question.
+            let order =
+                smriti::services::face_processor::regroup::doubtful_faces(&conn, args.person_id)?;
+            let start = args
+                .cursor
+                .and_then(|cursor| order.iter().position(|id| *id == cursor))
+                .map_or(0, |idx| idx + 1);
+            let end = (start + limit + 1).min(order.len());
+            repo.review_faces_by_id(args.person_id, &order[start..end])?
+        } else {
+            repo.get_faces_by_cluster(args.person_id, status, args.cursor, limit + 1)?
+        };
+
+        let cluster_name = repo.get_cluster(args.person_id)?.and_then(|c| c.name);
+
+        let (faces, has_more) = take_page_probe(faces, limit);
+        let next_cursor = faces.last().map(|f| f.face_id);
+
+        let items: Vec<FaceDetailDto> = faces
             .into_iter()
-            .map(|f| (f.face_id, f))
+            .map(|mut f| {
+                f.cluster_id = Some(args.person_id);
+                let mut dto: FaceDetailDto = f.into();
+                dto.cluster_name = cluster_name.clone();
+                dto
+            })
             .collect();
-        order
-            .into_iter()
-            .filter_map(|id| by_id.remove(&id))
-            .take(limit + 1)
-            .collect()
-    } else {
-        repo.get_faces_by_cluster(args.person_id, status, args.cursor, limit + 1)?
-    };
 
-    // Populate cluster names.
-    let mut cluster_name: Option<String> = None;
-    if let Ok(clusters) = repo.get_all_clusters() {
-        cluster_name = clusters
-            .iter()
-            .find(|c| c.id == args.person_id)
-            .and_then(|c| c.name.clone());
-    }
-
-    let (faces, has_more) = take_page_probe(faces, limit);
-    let next_cursor = faces.last().map(|f| f.face_id);
-
-    let items: Vec<FaceDetailDto> = faces
-        .into_iter()
-        .map(|mut f| {
-            f.cluster_id = Some(args.person_id);
-            let mut dto: FaceDetailDto = f.into();
-            dto.cluster_name = cluster_name.clone();
-            dto
+        Ok(Page {
+            items,
+            next_cursor: next_cursor.map(|c| c.to_string()),
+            has_more,
+            total: None,
         })
-        .collect();
-
-    Ok(Page {
-        items,
-        next_cursor: next_cursor.map(|c| c.to_string()),
-        has_more,
-        total: None,
     })
+    .await
+    .map_err(|e| CommandError::internal(format!("face review worker failed: {e}")))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -380,6 +365,14 @@ pub(crate) fn regroup_soon<R: tauri::Runtime>(app: &AppHandle<R>) {
 const REGROUP_AFTER_DECISION_MS: u64 = 11_000;
 
 pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64) {
+    let session = app
+        .state::<AppState>()
+        .active_session
+        .load(std::sync::atomic::Ordering::Acquire);
+    regroup_in_session(app, delay_ms, session);
+}
+
+fn regroup_in_session<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64, session: u64) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static ASKED: AtomicU64 = AtomicU64::new(0);
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -391,6 +384,9 @@ pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64
             return; // a later correction will run it
         }
         let state = app.state::<AppState>();
+        if state.active_session.load(Ordering::Acquire) != session {
+            return;
+        }
         if state
             .jobs
             .lock()
@@ -404,6 +400,7 @@ pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64
             .read()
             .await
             .as_ref()
+            .filter(|lib| lib.session_id == session)
             .map(|lib| lib.drive_root.clone())
         else {
             return;
@@ -415,7 +412,7 @@ pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64
                 while RUNNING.load(Ordering::SeqCst) {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
-                regroup_after(&again, 0);
+                regroup_in_session(&again, 0, session);
             });
             return;
         }
@@ -425,19 +422,23 @@ pub(crate) fn regroup_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64
             smriti::services::face_processor::FaceProcessor::run_clustering(
                 &FaceRepo::new(&conn),
                 threshold,
-                smriti::ml::ResolverWeights::default(),
             )
         })
         .await;
         RUNNING.store(false, Ordering::SeqCst);
+        if state.active_session.load(Ordering::Acquire) != session {
+            return;
+        }
         match result {
             Ok(Ok(_)) => {
                 let _ = app.emit(crate::events::EV_PEOPLE_REGROUPED, ());
             }
             // The user changed people while it worked: nothing was written,
             // so work it out again from what they did.
-            Ok(Err(e)) if e == smriti::services::face_processor::regroup::CHANGED_WHILE_GROUPING => {
-                regroup_after(&app, 2_000);
+            Ok(Err(e))
+                if e == smriti::services::face_processor::regroup::CHANGED_WHILE_GROUPING =>
+            {
+                regroup_in_session(&app, 2_000, session);
             }
             Ok(Err(e)) => tracing::warn!("Regrouping after a correction failed: {e}"),
             Err(e) => tracing::warn!("Regrouping after a correction failed: {e}"),
@@ -511,63 +512,34 @@ pub async fn people_face_reject<R: tauri::Runtime>(
     let lib_guard = state.library.read().await;
     let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
     let db = lib.db.lock().await;
-    // Faces of this person that look much more like the rejected face than
-    // like the person go with it: one "no" settles them all.
-    let from = match args.not_cluster_id {
-        Some(c) => Some(c),
-        None => current_face_cluster_id(&db.conn, args.face_id).ok(),
-    };
-    let currently_in = db
-        .conn
-        .query_row(
+        let repo = FaceRepo::new(&db.conn);
+        let current = db.conn.query_row(
             "SELECT cluster_id FROM faces WHERE id = ?1",
-            rusqlite::params![args.face_id],
+            [args.face_id],
             |row| row.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten();
-    let lookalikes = match from {
-        Some(c) if currently_in == Some(c) => {
-            smriti::services::face_processor::regroup::lookalikes_in(&db.conn, args.face_id, c)?
-        }
-        _ => Vec::new(),
-    };
-    let mut ids = vec![args.face_id];
-    ids.extend(&lookalikes);
-    undoable_many(&lib.drive_root, &db.conn, &ids, || {
-        if let (Some(c), false) = (from, lookalikes.is_empty()) {
-            FaceRepo::new(&db.conn).reject_faces_to_unknown(&lookalikes, c)?;
-        }
-        if let Some(cluster_id) = args.not_cluster_id {
-            ensure_face_cluster(&db.conn, cluster_id)?;
-            let current_cluster_id: Option<Option<i64>> = db
-                .conn
-                .query_row(
-                    "SELECT cluster_id FROM faces WHERE id = ?1",
-                    rusqlite::params![args.face_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match current_cluster_id {
-                Some(Some(current)) if current == cluster_id => {
-                    FaceRepo::new(&db.conn).reject_face_to_unknown(args.face_id, cluster_id)?;
-                }
-                Some(_) => {
-                    db.conn.execute(
+        ).optional()?.ok_or_else(|| CommandError::not_found("face", args.face_id))?;
+        let rejected = args.not_cluster_id.or(current).ok_or_else(|| CommandError::Validation {
+            field: "face_id".into(),
+            reason: "face is not assigned to a person".into(),
+        })?;
+        ensure_face_cluster(&db.conn, rejected)?;
+        if current != Some(rejected) {
+            return undoable(&lib.drive_root, &db.conn, args.face_id, || {
+                db.conn.execute(
                     "INSERT OR IGNORE INTO face_negatives (face_id, not_cluster_id) VALUES (?1, ?2)",
-                    rusqlite::params![args.face_id, cluster_id],
+                    rusqlite::params![args.face_id, rejected],
                 )?;
-                }
-                None => return Err(CommandError::not_found("face", args.face_id)),
-            }
-        } else {
-            let cluster_id = current_face_cluster_id(&db.conn, args.face_id)?;
-            FaceRepo::new(&db.conn).reject_face_to_unknown(args.face_id, cluster_id)?;
+                Ok(())
+            });
         }
-        Ok(())
-    })
-    })
-    .await;
+        let mut ids = vec![args.face_id];
+        ids.extend(smriti::services::face_processor::regroup::lookalikes_in(
+            &db.conn, args.face_id, rejected,
+        )?);
+        undoable_many(&lib.drive_root, &db.conn, &ids, || {
+            Ok(repo.reject_faces_to_unknown(&ids, rejected)?)
+        })
+    }).await;
     if result.is_ok() {
         regroup_soon(&app);
     }
@@ -898,7 +870,7 @@ pub async fn people_get(
         .ok_or_else(|| CommandError::not_found("person", args.id))?;
     let standings = {
         let db = db.lock().await;
-        smriti::services::circle::standings(&db.conn)?
+        smriti::services::circle::standings_for(&db.conn, Some(id))?
     };
     Ok(PersonDto::from(c).with_standing(&standings))
 }
@@ -1004,7 +976,14 @@ fn same_name_group(conn: &rusqlite::Connection) -> CommandResult<Option<Vec<i64>
     for (_, ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
         let mut sorted = ids.clone();
         sorted.sort_unstable();
-        let key = format!("same.{}", sorted.iter().map(i64::to_string).collect::<Vec<_>>().join("-"));
+        let key = format!(
+            "same.{}",
+            sorted
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join("-")
+        );
         if circle::was_asked(conn, &key)? {
             continue;
         }
@@ -1072,7 +1051,12 @@ pub async fn people_question(
             Ask::SameName(ids) => ids
                 .iter()
                 .take(4)
-                .filter_map(|&i| same_person::sample_faces(conn, i, 1).ok()?.into_iter().next())
+                .filter_map(|&i| {
+                    same_person::sample_faces(conn, i, 1)
+                        .ok()?
+                        .into_iter()
+                        .next()
+                })
                 .map(|f| format!(".photovault/faces/{f}.jpg"))
                 .collect(),
             Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => {
@@ -1092,10 +1076,11 @@ pub async fn people_question(
         Ask::SameName(ids) => {
             let mut out = Vec::new();
             for &o in &ids[1..] {
-                if let Some(c) = load_clusters_with_thumbnail_paths(db.clone(), drive_root.clone(), Some(o))
-                    .await?
-                    .into_iter()
-                    .find(|c| c.id == o)
+                if let Some(c) =
+                    load_clusters_with_thumbnail_paths(db.clone(), drive_root.clone(), Some(o))
+                        .await?
+                        .into_iter()
+                        .find(|c| c.id == o)
                 {
                     out.push(PersonDto::from(c));
                 }
@@ -1184,7 +1169,10 @@ pub async fn people_answer(
         "same_name" => {
             if let Some(mut ids) = same_name_group(conn)?.filter(|ids| ids.contains(&id)) {
                 ids.sort_unstable();
-                let key = format!("same.{}", ids.iter().map(i64::to_string).collect::<Vec<_>>().join("-"));
+                let key = format!(
+                    "same.{}",
+                    ids.iter().map(i64::to_string).collect::<Vec<_>>().join("-")
+                );
                 circle::mark_asked(conn, &key, &args.answer)?;
             }
         }
@@ -1223,24 +1211,26 @@ pub async fn people_rename(
     state: State<'_, AppState>,
     args: PeopleRenameArgs,
 ) -> CommandResult<PersonDto> {
-    let (db, drive_root) = {
-        let lib_guard = state.library.read().await;
-        let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        (lib.db.clone(), lib.drive_root.clone())
-    };
+    let library = state.library.read().await;
+    let lib = library.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let repo = FaceRepo::new(&db.conn);
+    let id = resolve_person(&db.conn, args.id)?;
+    let mut cluster = repo
+        .get_cluster(id)?
+        .ok_or_else(|| CommandError::not_found("person", id))?;
+    let standings = smriti::services::circle::standings_for(&db.conn, Some(id))?;
     let name = args.name.unwrap_or_default();
-    let id = {
-        let db = db.lock().await;
-        let id = resolve_person(&db.conn, args.id)?;
-        FaceRepo::new(&db.conn).name_cluster(id, &name)?;
-        id
-    };
-    let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(id)).await?;
-    let cluster = clusters
-        .into_iter()
-        .find(|c| c.id == id)
-        .ok_or_else(|| CommandError::not_found("person", args.id))?;
-    Ok(cluster.into())
+    repo.name_cluster(id, &name)?;
+    cluster.name = (!name.is_empty()).then_some(name);
+    Ok(person_from_cluster(cluster).with_standing(&standings))
+}
+
+fn person_from_cluster(mut cluster: FaceClusterRecord) -> PersonDto {
+    cluster.face_thumbnail_path = cluster
+        .representative_face_id
+        .map(|id| format!(".photovault/faces/{id}.jpg"));
+    cluster.into()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1252,38 +1242,9 @@ pub struct PeopleMergeArgs {
 /// What [`people_unmerge`] needs to undo a merge.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeUndoDto {
-    pub source_id: i64,
-    pub target_id: i64,
-    pub source_name: Option<String>,
-    pub source_user_named: bool,
-    pub face_ids: Vec<i64>,
-    pub target_took_name: bool,
-}
-
-impl From<MergeReceipt> for MergeUndoDto {
-    fn from(r: MergeReceipt) -> Self {
-        Self {
-            source_id: r.source_id,
-            target_id: r.target_id,
-            source_name: r.source_name,
-            source_user_named: r.source_user_named,
-            face_ids: r.face_ids,
-            target_took_name: r.target_took_name,
-        }
-    }
-}
-
-impl From<MergeUndoDto> for MergeReceipt {
-    fn from(d: MergeUndoDto) -> Self {
-        Self {
-            source_id: d.source_id,
-            target_id: d.target_id,
-            source_name: d.source_name,
-            source_user_named: d.source_user_named,
-            face_ids: d.face_ids,
-            target_took_name: d.target_took_name,
-        }
-    }
+    #[serde(flatten)]
+    pub receipt: MergeReceipt,
+    pub library_session_id: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1299,41 +1260,27 @@ pub async fn people_merge<R: tauri::Runtime>(
     args: PeopleMergeArgs,
 ) -> CommandResult<PeopleMergeResultDto> {
     let result = (async move {
-        let (db, drive_root) = {
-            let lib_guard = state.library.read().await;
-            let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-            (lib.db.clone(), lib.drive_root.clone())
-        };
-        let (receipt, target_id) = {
-            let db = db.lock().await;
-            // Ids from a page opened before a regroup follow their people.
-            let source_id = resolve_person(&db.conn, args.source_id)?;
-            let target_id = resolve_person(&db.conn, args.target_id)?;
-            if source_id == target_id {
-                return Err(CommandError::Conflict {
-                    reason: "source and target are the same cluster".into(),
-                });
-            }
-            if clusters_cannot_merge(&db.conn, source_id, target_id)? {
-                return Err(CommandError::Conflict {
-                    reason: "these people were previously marked as different".into(),
-                });
-            }
-            let receipt = FaceRepo::new(&db.conn)
-                .merge_clusters(source_id, target_id)?
-                .ok_or_else(|| CommandError::Conflict {
-                    reason: "these people were previously marked as different".into(),
-                })?;
-            (receipt, target_id)
-        };
-        let clusters = load_clusters_with_thumbnail_paths(db, drive_root, Some(target_id)).await?;
-        let cluster = clusters
-            .into_iter()
-            .find(|c| c.id == target_id)
-            .ok_or_else(|| CommandError::not_found("person", args.target_id))?;
+        let library = state.library.read().await;
+        let lib = library.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        let source_id = resolve_person(&db.conn, args.source_id)?;
+        let target_id = resolve_person(&db.conn, args.target_id)?;
+        if source_id == target_id {
+            return Err(CommandError::Conflict {
+                reason: "source and target are the same cluster".into(),
+            });
+        }
+        let (receipt, cluster) = FaceRepo::new(&db.conn)
+            .merge_clusters_with_person(source_id, target_id)?
+            .ok_or_else(|| CommandError::Conflict {
+                reason: "these people were previously marked as different".into(),
+            })?;
         Ok(PeopleMergeResultDto {
-            person: cluster.into(),
-            undo: receipt.into(),
+            person: person_from_cluster(cluster),
+            undo: MergeUndoDto {
+                receipt,
+                library_session_id: lib.session_id,
+            },
         })
     })
     .await;
@@ -1353,9 +1300,10 @@ pub async fn people_unmerge<R: tauri::Runtime>(
     let result = (async move {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
+        super::trash::validate_library_session(lib.session_id, Some(args.library_session_id))?;
         let db = lib.db.lock().await;
-        ensure_face_cluster(&db.conn, args.target_id)?;
-        FaceRepo::new(&db.conn).unmerge_clusters(&args.into())?;
+        ensure_face_cluster(&db.conn, args.receipt.target_id)?;
+        FaceRepo::new(&db.conn).unmerge_clusters(&args.receipt)?;
         Ok(())
     })
     .await;

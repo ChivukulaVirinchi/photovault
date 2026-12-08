@@ -59,18 +59,27 @@ impl<'a> TakeoutImportRepo<'a> {
         &self,
         sizes: &std::collections::HashSet<i64>,
     ) -> SqliteResult<Vec<(String, i64)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT file_path, file_size FROM photos WHERE is_trashed = FALSE")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let mut result = Vec::new();
-        for row in rows {
-            let row = row?;
-            if sizes.contains(&row.1) {
-                result.push(row);
-            }
-        }
-        Ok(result)
+        Ok(self
+            .candidates_with_content_hash(sizes)?
+            .into_iter()
+            .map(|(path, size, _, _)| (path, size))
+            .collect())
+    }
+
+    pub(crate) fn candidates_with_content_hash(
+        &self,
+        sizes: &std::collections::HashSet<i64>,
+    ) -> SqliteResult<Vec<(String, i64, Option<i64>, Option<String>)>> {
+        let sizes = serde_json::to_string(sizes)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT file_path, file_size, file_mtime, content_hash FROM photos
+             WHERE is_trashed = FALSE AND file_size IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = stmt.query_map([sizes], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect()
     }
 }
 

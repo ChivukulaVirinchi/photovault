@@ -1,6 +1,7 @@
 <script lang="ts">
   import { countOf, formatBytes } from "../lib/format";
-  import { onMount } from "svelte";
+  import { dataRevision } from "../lib/stores/dataRevision.svelte";
+  import { onMount, untrack } from "svelte";
   import Play from "lucide-svelte/icons/play";
   import { commandErrorMessage } from "../lib/api";
   import { trash } from "../lib/api/all";
@@ -113,10 +114,8 @@
     try {
       actionBusy = true;
       await trash.restore(ids, session);
-      photoVisibility.markRestored(ids);
       if (!mounted || seq !== loadSeq) return;
       selection.clear();
-      await load();
     } catch (e) {
       if (mounted && seq === loadSeq) error = commandErrorMessage(e);
     } finally {
@@ -133,7 +132,7 @@
       actionBusy = true;
       const result = await trash.permanentDelete(ids, libraryStore.session);
       if (!mounted || seq !== loadSeq) return;
-      photoVisibility.markTrashed(ids);
+      dataRevision.bump();
       deleteErrors = result.errors;
       browseContext.remove(ids);
       selection.clear();
@@ -144,7 +143,6 @@
       } else {
         toasts.success(`${result.db_records_deleted} photo${result.db_records_deleted === 1 ? "" : "s"} permanently deleted.`);
       }
-      await load();
     } catch (e) {
       if (mounted && seq === loadSeq) error = commandErrorMessage(e);
     } finally {
@@ -161,7 +159,7 @@
       actionBusy = true;
       const result = await trash.empty(libraryStore.session);
       if (!mounted || seq !== loadSeq) return;
-      photoVisibility.markTrashed(ids);
+      dataRevision.bump();
       deleteErrors = result.errors;
       browseContext.remove(ids);
       selection.clear();
@@ -172,7 +170,6 @@
       } else {
         toasts.success(`${result.db_records_deleted} photo${result.db_records_deleted === 1 ? "" : "s"} permanently deleted.`);
       }
-      await load();
     } catch (e) {
       if (mounted && seq === loadSeq) error = commandErrorMessage(e);
     } finally {
@@ -189,13 +186,16 @@
     const ro = scrollEl ? new ResizeObserver(updateColumns) : null;
     if (scrollEl && ro) ro.observe(scrollEl);
     const detachVirtual = galleryVirtual.attach();
-    load();
     return () => {
       detachVirtual();
       ro?.disconnect();
       mounted = false;
       loadSeq += 1;
     };
+  });
+  $effect(() => {
+    void dataRevision.version;
+    if (!actionBusy) untrack(() => void load());
   });
 </script>
 

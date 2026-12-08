@@ -18,7 +18,48 @@ pub fn create_schema(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch(PEOPLE_MARKS_SQL)?;
     conn.execute_batch(CONCEPTS_SQL)?;
     conn.execute_batch(WRITTEN_TITLES_SQL)?;
+    create_memories_revision(conn)?;
     tracing::info!("Database schema created successfully");
+    Ok(())
+}
+
+pub(crate) fn create_memories_revision(conn: &Connection) -> SqliteResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memories_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
+         INSERT OR IGNORE INTO memories_revision VALUES (1, 0);",
+    )?;
+    for table in [
+        "photos",
+        "faces",
+        "face_clusters",
+        "photo_inferred_identities",
+        "memory_blocks",
+        "photo_quality",
+        "photo_scenes",
+        "photo_concepts",
+        "written_titles",
+        "person_marks",
+    ] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            let (event_sql, when) = match (table, event) {
+                ("photos", "UPDATE") => (
+                    "UPDATE OF is_trashed, is_favorite, date_taken, location_city, location_country,
+                     gps_latitude, gps_longitude, thumbnail_path, file_path, width, height",
+                    "",
+                ),
+                ("faces", "INSERT") => (event, "WHEN NEW.cluster_id IS NOT NULL"),
+                ("faces", "DELETE") => (event, "WHEN OLD.cluster_id IS NOT NULL"),
+                ("faces", "UPDATE") => (event, "WHEN OLD.cluster_id IS NOT NULL OR NEW.cluster_id IS NOT NULL"),
+                _ => (event, ""),
+            };
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS memories_revision_{table}_{event}
+                 AFTER {event_sql} ON {table} {when} BEGIN
+                     UPDATE memories_revision SET revision = revision + 1 WHERE id = 1;
+                 END;"
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -564,13 +605,13 @@ CREATE TABLE IF NOT EXISTS semantic_index_state (
 
 -- Photos
 CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date_taken);
+CREATE INDEX IF NOT EXISTS idx_photos_live_file_size ON photos(file_size) WHERE is_trashed = FALSE;
 CREATE INDEX IF NOT EXISTS idx_photos_hash ON photos(file_hash);
 CREATE INDEX IF NOT EXISTS idx_photos_location ON photos(location_country, location_city);
 CREATE INDEX IF NOT EXISTS idx_photos_gps_bounds
     ON photos(is_trashed, gps_latitude, gps_longitude)
     WHERE gps_latitude IS NOT NULL AND gps_longitude IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_photos_trashed ON photos(is_trashed);
-CREATE INDEX IF NOT EXISTS idx_photos_path ON photos(file_path);
 CREATE INDEX IF NOT EXISTS idx_photos_media_type ON photos(media_type);
 CREATE INDEX IF NOT EXISTS idx_photos_favorite
     ON photos(is_favorite, date_taken DESC) WHERE is_favorite = TRUE;
@@ -629,7 +670,6 @@ CREATE INDEX IF NOT EXISTS idx_trash_trashed_at ON trash(trashed_at);
 -- Albums
 CREATE INDEX IF NOT EXISTS idx_album_photos_album ON album_photos(album_id);
 CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
-CREATE INDEX IF NOT EXISTS idx_google_takeout_items_path ON google_takeout_items(file_path);
 
 -- Album suggestions
 CREATE INDEX IF NOT EXISTS idx_album_suggestions_status ON album_suggestions(status);

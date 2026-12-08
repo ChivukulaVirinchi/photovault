@@ -226,21 +226,11 @@ fn neighbour_pairs(faces: &[Face], nodes: &[usize], floor: f32) -> HashMap<(usiz
 /// working: nothing was written, and it should simply run again.
 pub const CHANGED_WHILE_GROUPING: &str = "People changed while grouping; nothing written";
 
-/// Everything grouping reads that the user can change: where every face is,
-/// which are confirmed or taken out, the people, and what was said about
-/// them. Equal before and after means nothing changed in between.
-fn fingerprint(conn: &Connection) -> rusqlite::Result<(i64, i64, i64, i64, i64, i64, i64)> {
-    conn.query_row(
-        "SELECT (SELECT COUNT(*) FROM faces),
-                (SELECT COALESCE(SUM(f.id * (COALESCE(f.cluster_id, 0) + 1) * (COALESCE(f.user_confirmed, 0) + 3)), 0) FROM faces f),
-                (SELECT COUNT(*) FROM face_clusters),
-                (SELECT COALESCE(SUM(id * (COALESCE(user_kept, 0) + 1) * (CASE WHEN name IS NULL THEN 1 ELSE 2 END)), 0) FROM face_clusters),
-                (SELECT COUNT(*) FROM cluster_cannot_merge),
-                (SELECT COUNT(*) FROM face_negatives),
-                (SELECT COALESCE(SUM(cluster_id * (is_you + 2 * set_aside + 1)), 0) FROM person_marks)",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-    )
+/// Detect writes from this connection and commits from other connections.
+fn input_revision(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
+    let version = conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
+    let changes = conn.query_row("SELECT total_changes()", [], |row| row.get(0))?;
+    Ok((version, changes))
 }
 
 pub fn regroup(conn: &Connection, clustering_threshold: f32) -> Result<usize, String> {
@@ -259,7 +249,7 @@ fn regroup_with(
     // Grouping a big library takes a while, and the user may merge, name
     // or correct someone meanwhile. Writing groups worked out from before
     // that would undo it, or point faces at a person merged away.
-    let before = fingerprint(conn).map_err(err)?;
+    let before = input_revision(conn).map_err(err)?;
     let faces = load_faces(conn).map_err(err)?;
     if faces.is_empty() {
         return Ok(0);
@@ -454,12 +444,12 @@ fn write_groups(
     faces: &[Face],
     groups: &[Group],
     alive: &[bool],
-    before: (i64, i64, i64, i64, i64, i64, i64),
+    before: (i64, i64),
 ) -> rusqlite::Result<Option<usize>> {
     // Taking the write lock first: nobody can change people between the
     // check and the writes.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    if fingerprint(&tx)? != before {
+    if input_revision(&tx)? != before {
         return Ok(None);
     }
     let named: HashSet<i64> = {
@@ -501,6 +491,7 @@ fn write_groups(
     }
 
     let mut moved_to: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
+    let mut affected = std::collections::BTreeSet::new();
     let mut multi = 0usize;
     for &g in &order {
         let id = match target[g] {
@@ -511,6 +502,7 @@ fn write_groups(
                     [],
                 )?;
                 let id = tx.last_insert_rowid();
+                affected.insert(id);
                 // A reused id is a new person, not where an old one went.
                 tx.execute("DELETE FROM cluster_redirects WHERE old_id = ?1", [id])?;
                 id
@@ -522,7 +514,9 @@ fn write_groups(
         for &m in &groups[g].members {
             let f = &faces[m];
             if f.cluster != Some(id) {
+                affected.insert(id);
                 if let Some(old) = f.cluster {
+                    affected.insert(old);
                     *moved_to.entry(old).or_default().entry(id).or_default() += 1;
                 }
                 tx.execute(
@@ -548,6 +542,7 @@ fn write_groups(
         ids
     };
     for old in empty {
+        affected.remove(&old);
         if let Some(new) = moved_to.get(&old).and_then(|m| {
             m.iter()
                 .max_by_key(|(id, n)| (**n, -**id))
@@ -582,6 +577,10 @@ fn write_groups(
         "DELETE FROM cluster_cannot_merge WHERE cluster_a_id = cluster_b_id",
         [],
     )?;
+    for id in affected {
+        crate::db::face_repo::FaceRepo::refresh_cluster_stats_tx(&tx, id)?;
+        crate::db::face_repo::FaceRepo::refresh_gallery_tx(&tx, id)?;
+    }
     tx.commit()?;
     Ok(Some(multi))
 }
@@ -850,9 +849,15 @@ mod tests {
         let b = cluster_of(&conn, 20).unwrap();
         // The user merges the two while grouping is working.
         let out = regroup_with(&conn, 0.45, |c| {
-            c.execute("UPDATE faces SET cluster_id = ?1 WHERE cluster_id = ?2", [a, b]).unwrap();
-            c.execute("UPDATE face_clusters SET user_kept = 1 WHERE id = ?1", [a]).unwrap();
-            c.execute("DELETE FROM face_clusters WHERE id = ?1", [b]).unwrap();
+            c.execute(
+                "UPDATE faces SET cluster_id = ?1 WHERE cluster_id = ?2",
+                [a, b],
+            )
+            .unwrap();
+            c.execute("UPDATE face_clusters SET user_kept = 1 WHERE id = ?1", [a])
+                .unwrap();
+            c.execute("DELETE FROM face_clusters WHERE id = ?1", [b])
+                .unwrap();
         });
         assert_eq!(out, Err(CHANGED_WHILE_GROUPING.to_string()));
         assert_eq!(cluster_of(&conn, 20), Some(a), "the merge was undone");
@@ -868,9 +873,18 @@ mod tests {
         // person and leave the id (and its marks) behind on that one face.
         let conn = db();
         two_people(&conn);
-        conn.execute("INSERT INTO face_clusters (id) VALUES (40)", []).unwrap();
-        conn.execute("UPDATE faces SET cluster_id = 40 WHERE id BETWEEN 10 AND 15", []).unwrap();
-        conn.execute("UPDATE faces SET cluster_id = 40, user_confirmed = 1 WHERE id = 25", []).unwrap();
+        conn.execute("INSERT INTO face_clusters (id) VALUES (40)", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE faces SET cluster_id = 40 WHERE id BETWEEN 10 AND 15",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE faces SET cluster_id = 40, user_confirmed = 1 WHERE id = 25",
+            [],
+        )
+        .unwrap();
         regroup(&conn, 0.45).unwrap();
         for k in 0..6 {
             assert_eq!(cluster_of(&conn, 10 + k), Some(40), "face {} left", 10 + k);

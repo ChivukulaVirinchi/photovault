@@ -1183,16 +1183,16 @@
         toasts.info("Those photos are already in Trash");
         return;
       }
-      const trashedIds = ids;
-      photoVisibility.markTrashed(trashedIds);
+      const trashedIds = result.changed_ids;
       removeFromTimeline(trashedIds);
       selection.clear();
       toasts.undoable(
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
-          await trash.restore(trashedIds, session);
-          photoVisibility.markRestored(trashedIds);
-          if (mounted) restoreIntoTimeline(snapshot);
+          const restored = await trash.restore(trashedIds, session);
+          if (mounted && session === libraryStore.session) {
+            restoreIntoTimeline(snapshot.filter(({ photo }) => restored.changed_ids.includes(photo.id)));
+          }
         },
       );
     } catch (e) {

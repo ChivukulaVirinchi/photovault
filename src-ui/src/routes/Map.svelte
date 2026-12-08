@@ -22,13 +22,14 @@
 <script lang="ts">
   import { photoLabel } from "../lib/a11y";
   import { ignoreShortcut } from "../lib/keys";
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import type { Map as MapInstance, Marker } from "maplibre-gl";
   import "maplibre-gl/dist/maplibre-gl.css";
   import Supercluster from "supercluster";
   import { commandErrorMessage } from "../lib/api";
   import { map as mapApi } from "../lib/api/all";
   import { libraryStore } from "../lib/stores/library.svelte";
+  import { dataRevision } from "../lib/stores/dataRevision.svelte";
   import { routeCache } from "../lib/stores/routeCache.svelte";
   import { browseContext } from "../lib/stores/browseContext.svelte";
   import { thumbUrl } from "../lib/thumbnail";
@@ -67,6 +68,8 @@
 
   let containerEl: HTMLDivElement | undefined = $state();
   let map: MapInstance | null = null;
+  let mapReady = $state(false);
+  let pinLoadSeq = 0;
   let markers: Marker[] = [];
   let markerThumbnailCancels: Array<() => void> = [];
   let pinCount = $state(0);
@@ -367,19 +370,22 @@
   }
 
   async function loadAllPins() {
+    const seq = ++pinLoadSeq;
     loading = true;
     try {
       const pins = await routeCache.get("map:all-pins", () => mapApi.pinsAll());
-      if (disposed) return;
+      if (disposed || seq !== pinLoadSeq) return;
       noPlaces = pins.length === 0;
       if (pins.length >= ALL_PINS_CAP) {
         usingViewportPins = true;
         cluster = null;
         await loadViewportPins();
-        if (disposed) return;
+        if (disposed || seq !== pinLoadSeq) return;
         error = null;
         return;
       }
+      usingViewportPins = false;
+      viewportSeq++;
       const features: PinFeature[] = pins.map((p: MapPin) => ({
         type: "Feature",
         geometry: { type: "Point", coordinates: [p.lng, p.lat] },
@@ -400,9 +406,9 @@
       renderMarkers();
       error = null;
     } catch (e) {
-      if (!disposed) error = commandErrorMessage(e);
+      if (!disposed && seq === pinLoadSeq) error = commandErrorMessage(e);
     } finally {
-      if (!disposed) loading = false;
+      if (!disposed && seq === pinLoadSeq) loading = false;
     }
   }
 
@@ -555,6 +561,12 @@
     });
   });
 
+  $effect(() => {
+    if (!mapReady || !active) return;
+    void dataRevision.version;
+    untrack(() => void loadAllPins());
+  });
+
   async function setupMap() {
     if (!containerEl) return;
     const container = containerEl;
@@ -610,7 +622,7 @@
     // `cached://` protocol — so gating pin data on it put the photo query
     // behind the slowest thing on the page and made the map look empty for
     // seconds. The marker layer simply renders whatever has arrived.
-    loadAllPins();
+    mapReady = true;
     // If the pin payload wins the race against the style, the first
     // renderMarkers() call is a no-op on an unloaded style. Re-render once
     // the map is genuinely ready so the pins cannot be stranded.

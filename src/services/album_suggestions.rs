@@ -117,7 +117,9 @@ pub fn known_people(conn: &Connection) -> std::sync::Arc<HashSet<i64>> {
         }
     }
     let known: HashSet<i64> = conn
-        .prepare(&format!("WITH {KNOWN_PEOPLE_CTE} SELECT cluster_id FROM known"))
+        .prepare(&format!(
+            "WITH {KNOWN_PEOPLE_CTE} SELECT cluster_id FROM known"
+        ))
         .and_then(|mut stmt| {
             stmt.query_map([], |r| r.get(0))?
                 .collect::<Result<HashSet<i64>, _>>()
@@ -220,7 +222,14 @@ pub fn fresh_title(
     let today = chrono::Local::now().date_naive();
     let facts = story::Facts::gather(conn, photo_ids);
     if let Some(t) = crate::services::title_writer::title_from(
-        conn, writer_kind, photo_ids, &facts, today, &key, avoid, budget,
+        conn,
+        writer_kind,
+        photo_ids,
+        &facts,
+        today,
+        &key,
+        avoid,
+        budget,
     ) {
         return Some(t);
     }

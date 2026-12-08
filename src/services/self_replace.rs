@@ -25,7 +25,7 @@ use super::update_checker::{LatestRelease, ReleaseAsset};
 
 /// What happened when the user clicked "Download update".
 #[derive(Debug, Clone)]
-                    // arms; Rust's dead-code pass can't see through.
+// arms; Rust's dead-code pass can't see through.
 pub enum InstallOutcome {
     /// The running binary was replaced in place. The UI should prompt
     /// the user to relaunch.

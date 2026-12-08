@@ -29,7 +29,11 @@ impl fmt::Display for AppError {
             AppError::Ml(msg) => write!(f, "ML error: {}", msg),
             AppError::FileNotFound(path) => write!(f, "File not found: {}", path.display()),
             AppError::DriveNotMounted(path) => {
-                write!(f, "{} isn't connected. Plug in its drive and try again.", path.display())
+                write!(
+                    f,
+                    "{} isn't connected. Plug in its drive and try again.",
+                    path.display()
+                )
             }
             AppError::Config(msg) => write!(f, "Configuration error: {}", msg),
             AppError::Cancelled => write!(f, "Operation cancelled"),

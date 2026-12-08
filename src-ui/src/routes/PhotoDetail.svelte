@@ -532,13 +532,11 @@
         toasts.info("Photo was already out of the library view");
         return;
       }
-      photoVisibility.markTrashed([id]);
       browseContext.remove([id]);
       toasts.undoable(
         isVideo ? "Video moved to trash" : "Photo moved to trash",
         async () => {
           await trash.restore([id], session);
-          photoVisibility.markRestored([id]);
           if (!mounted) return;
           // Re-load the trashed-then-restored photo back into view.
           gotoId(id);
@@ -636,13 +634,11 @@
     const stackId = stack.id;
     const keepId = stack.cover_photo_id;
     const viewingKeep = photo?.id === keepId;
-    const trashedIds = stack.members.filter((member) => member.photo_id !== keepId).map((member) => member.photo_id);
     try {
       actionBusy = true;
       const result = await stacks.trashOthers(stackId);
       if (!mounted || seq !== loadSeq || stack?.id !== stackId) return;
-      photoVisibility.markTrashed(trashedIds);
-      browseContext.remove(trashedIds);
+      browseContext.remove(result.changed_ids);
       toasts.success(`${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`);
       stack = null;
       if (!viewingKeep) gotoId(keepId);

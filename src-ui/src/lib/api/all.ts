@@ -5,6 +5,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { call } from "./index";
+import { photoVisibility } from "../stores/photoVisibility.svelte";
+import { libraryStore } from "../stores/library.svelte";
 import { dataRevision } from "../stores/dataRevision.svelte";
 import { peopleChanged } from "./events";
 import type {
@@ -24,7 +26,7 @@ const mutate = async <T>(request: Promise<T>): Promise<T> => {
 
 /** A change to people: everything showing people hears of it at once. */
 const changesPeople = async <T>(request: Promise<T>): Promise<T> => {
-  const value = await mutate(request);
+  const value = await request;
   peopleChanged();
   return value;
 };
@@ -39,6 +41,7 @@ export type PeopleQuestionDto =
 
 /** What `people.unmerge` needs to undo a merge. */
 export interface MergeUndo {
+  library_session_id: number;
   source_id: number;
   target_id: number;
   source_name: string | null;
@@ -78,7 +81,9 @@ export const people = {
     changesPeople(call<null>("people_answer", { kind, id, answer, month_day: monthDay ?? null })),
   /// Whether this person is kept out of Memories; pass `hidden` to change it.
   memoriesHidden: (id: number, hidden?: boolean) =>
-    changesPeople(call<boolean>("people_memories_hidden", { id, hidden: hidden ?? null })),
+    hidden === undefined
+      ? call<boolean>("people_memories_hidden", { id })
+      : changesPeople(call<boolean>("people_memories_hidden", { id, hidden })),
   startProcessing: (librarySessionId?: number) => call<JobIdDto>("people_start_processing", { library_session_id: librarySessionId }),
   resetAll: () =>
     changesPeople(call<{
@@ -482,7 +487,7 @@ export const duplicates = {
       library_session_id: librarySessionId,
     }),
   trashOthers: (groupId: number, librarySessionId: number) =>
-    call<{ count: number }>("duplicates_trash_others", { group_id: groupId, library_session_id: librarySessionId }),
+    applyVisibility(call<PhotoVisibilityChange>("duplicates_trash_others", { group_id: groupId, library_session_id: librarySessionId }), true, librarySessionId),
   dismiss: (groupId: number, librarySessionId: number) =>
     call<null>("duplicates_dismiss", { group_id: groupId, library_session_id: librarySessionId }),
   run: (includePerceptual = true) =>
@@ -519,7 +524,7 @@ export const bursts = {
       library_session_id: librarySessionId,
     }),
   trashNonBest: (groupId: number, librarySessionId: number) =>
-    call<{ count: number }>("bursts_trash_non_best", { group_id: groupId, library_session_id: librarySessionId }),
+    applyVisibility(call<PhotoVisibilityChange>("bursts_trash_non_best", { group_id: groupId, library_session_id: librarySessionId }), true, librarySessionId),
   dismiss: (groupId: number, librarySessionId: number) =>
     call<null>("bursts_dismiss", { group_id: groupId, library_session_id: librarySessionId }),
   run: () => call<JobIdDto>("bursts_run"),
@@ -552,11 +557,26 @@ export const stacks = {
   removeMember: (stackId: number, photoId: number) =>
     call<PhotoStack | null>("stacks_remove_member", { stack_id: stackId, photo_id: photoId }),
   unstack: (id: number) => call<null>("stacks_unstack", { id }),
-  trashOthers: (id: number) => call<{ count: number }>("stacks_trash_others", { id }),
+  trashOthers: (id: number, session = libraryStore.session) =>
+    applyVisibility(call<PhotoVisibilityChange>("stacks_trash_others", { id, library_session_id: session }), true, session),
   refresh: () => call<{ stacks_found: number }>("stacks_refresh"),
 };
 
 // ---------- trash ----------
+interface PhotoVisibilityChange {
+  count: number;
+  changed_ids: number[];
+  photo_count: number;
+}
+
+async function applyVisibility(
+  request: Promise<PhotoVisibilityChange>, trashed: boolean, session: number,
+): Promise<PhotoVisibilityChange> {
+  const result = await request;
+  photoVisibility.apply(result.changed_ids, trashed, session, result.photo_count);
+  return result;
+}
+
 export const trash = {
   list: (cursor: string | null = null, limit = 200) =>
     call<
@@ -572,9 +592,9 @@ export const trash = {
   stats: () =>
     call<{ count: number; total_size: number }>("trash_stats"),
   trashPhotos: (photoIds: number[], librarySessionId: number) =>
-    call<{ count: number }>("trash_trash_photos", { photo_ids: photoIds, library_session_id: librarySessionId }),
+    applyVisibility(call<PhotoVisibilityChange>("trash_trash_photos", { photo_ids: photoIds, library_session_id: librarySessionId }), true, librarySessionId),
   restore: (photoIds: number[], librarySessionId: number) =>
-    call<{ count: number }>("trash_restore", { photo_ids: photoIds, library_session_id: librarySessionId }),
+    applyVisibility(call<PhotoVisibilityChange>("trash_restore", { photo_ids: photoIds, library_session_id: librarySessionId }), false, librarySessionId),
   permanentDelete: (photoIds: number[], librarySessionId?: number) =>
     call<{ files_deleted: number; db_records_deleted: number; errors: string[]; committed_with_recovery_errors: boolean }>(
       "trash_permanent_delete",

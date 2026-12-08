@@ -58,14 +58,26 @@ impl Standing {
 
 /// Every person's standing.
 pub fn standings(conn: &Connection) -> rusqlite::Result<HashMap<i64, Standing>> {
+    standings_for(conn, None)
+}
+
+pub fn standings_for(
+    conn: &Connection,
+    person: Option<i64>,
+) -> rusqlite::Result<HashMap<i64, Standing>> {
     let mut out: HashMap<i64, Standing> = HashMap::new();
     {
-        let mut stmt = conn.prepare(
+        let filter = if person.is_some() {
+            "WHERE c.id = ?1"
+        } else {
+            ""
+        };
+        let mut stmt = conn.prepare(&format!(
             "SELECT c.id, COALESCE(TRIM(c.name), '') != '',
                     COALESCE(m.set_aside, 0), COALESCE(m.is_you, 0), m.birthday
-               FROM face_clusters c LEFT JOIN person_marks m ON m.cluster_id = c.id",
-        )?;
-        let rows = stmt.query_map([], |r| {
+               FROM face_clusters c LEFT JOIN person_marks m ON m.cluster_id = c.id {filter}",
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(person), |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 Standing {
@@ -82,15 +94,22 @@ pub fn standings(conn: &Connection) -> rusqlite::Result<HashMap<i64, Standing>> 
             out.insert(id, s);
         }
     }
+    let filter = if person.is_some() {
+        "AND f.cluster_id = ?1"
+    } else {
+        ""
+    };
     let mut stmt = conn.prepare(&format!(
         "SELECT f.cluster_id, COUNT(DISTINCT substr(p.date_taken, 1, 10))
            FROM faces f JOIN photos p ON p.id = f.photo_id
           WHERE f.cluster_id IS NOT NULL AND p.is_trashed = FALSE
             AND p.date_taken IS NOT NULL
-            AND COALESCE(f.user_confirmed, 0) >= 0 AND {PROMINENT}
+            AND COALESCE(f.user_confirmed, 0) >= 0 AND {PROMINENT} {filter}
           GROUP BY f.cluster_id"
     ))?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(person), |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
     for row in rows {
         let (id, days) = row?;
         if let Some(s) = out.get_mut(&id) {

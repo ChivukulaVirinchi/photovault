@@ -738,15 +738,13 @@ pub async fn albums_suggestions_list(
             // Titles and covers as Smriti knows the photos now (scenes,
             // sharpness, names learned since the idea was found). A new
             // title is kept, so accepting the idea names the album by it.
-            if let Some(title) =
-                smriti::services::album_suggestions::fresh_title(
-                    &conn,
-                    &s.kind,
-                    &s.photo_ids,
-                    &written,
-                    &budget,
-                )
-            {
+            if let Some(title) = smriti::services::album_suggestions::fresh_title(
+                &conn,
+                &s.kind,
+                &s.photo_ids,
+                &written,
+                &budget,
+            ) {
                 if title != s.title {
                     let _ = conn.execute(
                         "UPDATE album_suggestions SET title = ?1 WHERE id = ?2",

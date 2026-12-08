@@ -284,20 +284,16 @@ impl BurstDetector {
             return false;
         }
 
-        let Some(last) = group.last_mut() else {
-            return true;
-        };
-        Self::ensure_signature(last, drive_root, thumb_root);
         Self::ensure_signature(candidate, drive_root, thumb_root);
-
-        if let (Some(a), Some(b)) = (&last.signature, &candidate.signature) {
-            let sim = Self::cosine_similarity(a, b);
-            if sim < self.config.similarity_threshold {
-                return false;
-            }
-        }
-
-        true
+        let Some(signature) = candidate.signature.as_deref() else {
+            return false;
+        };
+        group.iter_mut().all(|photo| {
+            Self::ensure_signature(photo, drive_root, thumb_root);
+            photo.signature.as_deref().is_some_and(|other| {
+                Self::cosine_similarity(other, signature) >= self.config.similarity_threshold
+            })
+        })
     }
 
     fn ensure_signature(
@@ -372,7 +368,9 @@ impl BurstDetector {
         // shared shapes. Raw pixels are all positive, which made any two
         // photos look about 90% alike.
         let mean = gray.pixels().map(|px| f32::from(px.0[0])).sum::<f32>() / (48.0 * 48.0);
-        gray.pixels().map(|px| (f32::from(px.0[0]) - mean) / 255.0).collect()
+        gray.pixels()
+            .map(|px| (f32::from(px.0[0]) - mean) / 255.0)
+            .collect()
     }
 
     fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
@@ -389,10 +387,8 @@ impl BurstDetector {
             b_norm += y * y;
         }
 
-        // A featureless frame (blank wall, dark sky) only matches another.
-        let (a_flat, b_flat) = (a_norm <= f32::EPSILON, b_norm <= f32::EPSILON);
-        if a_flat || b_flat {
-            return if a_flat && b_flat { 1.0 } else { 0.0 };
+        if a_norm <= f32::EPSILON || b_norm <= f32::EPSILON {
+            return 0.0;
         }
 
         dot / (a_norm.sqrt() * b_norm.sqrt())
@@ -434,7 +430,8 @@ mod tests {
 
     #[test]
     fn test_similarity_identical_images_is_high() {
-        let img = DynamicImage::ImageLuma8(ImageBuffer::from_fn(32, 32, |_x, _y| Luma([200u8])));
+        let img =
+            DynamicImage::ImageLuma8(ImageBuffer::from_fn(32, 32, |x, _y| Luma([8 * x as u8])));
         let a = BurstDetector::signature_from_image(&img);
         let b = BurstDetector::signature_from_image(&img);
         let sim = BurstDetector::cosine_similarity(&a, &b);
@@ -443,8 +440,12 @@ mod tests {
 
     #[test]
     fn different_photos_are_not_alike() {
-        let left_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 230 } else { 40 }])));
-        let top_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |_, y| image::Luma([if y < 32 { 230 } else { 40 }])));
+        let left_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |x, _| {
+            image::Luma([if x < 32 { 230 } else { 40 }])
+        }));
+        let top_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |_, y| {
+            image::Luma([if y < 32 { 230 } else { 40 }])
+        }));
         let a = BurstDetector::signature_from_image(&left_lit);
         let b = BurstDetector::signature_from_image(&top_lit);
         assert!(BurstDetector::cosine_similarity(&a, &b) < 0.3);
@@ -514,9 +515,11 @@ mod tests {
         std::fs::create_dir_all(&thumb_dir).unwrap();
         for (id, hash, value) in [(1, "aa111", 190u8), (2, "aa222", 192u8)] {
             let thumb = thumb_dir.join(format!("{hash}.jpg"));
-            DynamicImage::ImageLuma8(ImageBuffer::from_fn(32, 32, |_x, _y| Luma([value])))
-                .save(&thumb)
-                .unwrap();
+            DynamicImage::ImageLuma8(ImageBuffer::from_fn(32, 32, |x, _y| {
+                Luma([value - 2 * x as u8])
+            }))
+            .save(&thumb)
+            .unwrap();
             conn.execute(
                 "INSERT INTO photos (id, date_taken, file_path, file_hash, thumbnail_path, is_trashed)
                  VALUES (?1, ?2, ?3, ?4, ?5, 0)",

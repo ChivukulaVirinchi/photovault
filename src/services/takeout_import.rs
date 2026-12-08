@@ -352,39 +352,43 @@ pub fn apply_takeout_metadata_and_albums(conn: &Connection) -> Result<(u64, u64)
     let mut stmt = conn
         .prepare(
             r#"
-            SELECT i.content_hash, i.metadata_json, p.id
+            SELECT i.metadata_json, p.id
               FROM google_takeout_items i
               JOIN photos p ON p.file_path = i.file_path
              WHERE p.is_trashed = FALSE
             "#,
         )
         .map_err(|e| e.to_string())?;
-    let rows: Vec<(String, Option<String>, i64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let rows: Vec<(Option<String>, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     drop(stmt);
 
     let mut parsed_rows = Vec::with_capacity(rows.len());
-    let mut album_photos: HashMap<String, Vec<i64>> = HashMap::new();
-    for (hash, metadata_json, photo_id) in rows {
+    for (metadata_json, photo_id) in rows {
         let metadata = metadata_json
             .as_deref()
             .and_then(|json| serde_json::from_str::<TakeoutMetadata>(json).ok());
         parsed_rows.push((photo_id, metadata));
-        let mut album_stmt = conn
-            .prepare("SELECT album_name FROM google_takeout_albums WHERE content_hash = ?1")
-            .map_err(|e| e.to_string())?;
-        let albums: Vec<String> = album_stmt
-            .query_map(params![hash], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        for album in albums {
-            album_photos.entry(album).or_default().push(photo_id);
-        }
     }
+    let mut album_photos: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut albums = conn
+        .prepare(
+            "SELECT a.album_name, p.id FROM google_takeout_albums a
+             JOIN google_takeout_items i ON i.content_hash = a.content_hash
+             JOIN photos p ON p.file_path = i.file_path WHERE p.is_trashed = FALSE",
+        )
+        .map_err(|e| e.to_string())?;
+    for row in albums
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?
+    {
+        let (album, id) = row.map_err(|e| e.to_string())?;
+        album_photos.entry(album).or_default().push(id);
+    }
+    drop(albums);
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut metadata_restored = 0u64;
@@ -633,8 +637,8 @@ fn hash_existing_candidates(
 ) -> HashMap<String, String> {
     let repo = TakeoutImportRepo::new(conn);
     let mut result = HashMap::new();
-    let candidates = repo.candidate_existing_files(sizes).unwrap_or_default();
-    for (relative, _) in candidates {
+    let candidates = repo.candidates_with_content_hash(sizes).unwrap_or_default();
+    for (relative, size, mtime, cached_hash) in candidates {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -642,7 +646,20 @@ fn hash_existing_candidates(
         else {
             continue;
         };
-        if let Ok(hash) = calculate_hash(path) {
+        let unchanged = std::fs::metadata(&path).ok().is_some_and(|meta| {
+            i64::try_from(meta.len()).ok() == Some(size)
+                && mtime.is_some()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|time| time.as_secs() as i64)
+                    == mtime
+        });
+        let cached_hash = cached_hash.filter(|_| unchanged);
+        if let Some(hash) = cached_hash.or_else(|| {
+            crate::services::scanner::calculate_hash_cancellable(path, Some(cancel)).ok()
+        }) {
             result.entry(hash).or_insert(relative);
         }
     }

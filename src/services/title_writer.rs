@@ -26,12 +26,37 @@ const DRAFTS: usize = 6;
 const TEMPERATURE: f32 = 0.8;
 const TOP_P: f32 = 0.92;
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
-const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
 const SEASONS: [&str; 5] = ["spring", "summer", "monsoon", "autumn", "winter"];
-const SOUTHERN: [&str; 6] = ["Australia", "New Zealand", "Argentina", "Brazil", "South Africa", "Peru"];
+const SOUTHERN: [&str; 6] = [
+    "Australia",
+    "New Zealand",
+    "Argentina",
+    "Brazil",
+    "South Africa",
+    "Peru",
+];
 const MONSOON: [&str; 5] = ["India", "Nepal", "Sri Lanka", "Thailand", "Vietnam"];
 
 /// What the model is told about a set of photos, and what fills its slots.
@@ -65,7 +90,12 @@ impl Moment {
             parts.push("place={PLACE}".into());
             parts.push("country={COUNTRY}".into());
         }
-        for (on, flag) in [(self.at_home, "at_home"), (self.abroad, "abroad"), (self.first_visit, "first_visit"), (self.you, "you")] {
+        for (on, flag) in [
+            (self.at_home, "at_home"),
+            (self.abroad, "abroad"),
+            (self.first_visit, "first_visit"),
+            (self.you, "you"),
+        ] {
             if on {
                 parts.push(flag.into());
             }
@@ -92,7 +122,9 @@ impl Moment {
             }
         }
         if !self.people.is_empty() {
-            let slots: Vec<String> = (1..=self.people.len()).map(|i| format!("{{PERSON_{i}}}")).collect();
+            let slots: Vec<String> = (1..=self.people.len())
+                .map(|i| format!("{{PERSON_{i}}}"))
+                .collect();
             parts.push(format!("people={}", slots.join(",")));
         }
         parts.push(format!("things={}", self.things.join(",")));
@@ -101,8 +133,18 @@ impl Moment {
 
     /// Build what the model is told from what Smriti knows. `kind` is one the
     /// model was trained on (`facts.py` `KINDS`).
-    pub fn gather(conn: &Connection, kind: &'static str, ids: &[i64], facts: &Facts, today: NaiveDate) -> Moment {
-        let mut m = Moment { kind, photos: facts.photos, ..Moment::default() };
+    pub fn gather(
+        conn: &Connection,
+        kind: &'static str,
+        ids: &[i64],
+        facts: &Facts,
+        today: NaiveDate,
+    ) -> Moment {
+        let mut m = Moment {
+            kind,
+            photos: facts.photos,
+            ..Moment::default()
+        };
         let start = facts.start;
         if let Some(place) = facts.main_place() {
             m.place = Some((place.city.clone(), place.country.clone()));
@@ -132,13 +174,27 @@ impl Moment {
         }
         if let Some(start) = start {
             let date = start.date();
-            if matches!(kind, "day_out" | "gathering" | "birthday" | "on_this_day" | "week_back") {
+            if matches!(
+                kind,
+                "day_out" | "gathering" | "birthday" | "on_this_day" | "week_back"
+            ) {
                 m.daypart = Some(daypart(start.hour()));
                 m.weekday = Some(WEEKDAYS[date.weekday().num_days_from_monday() as usize]);
             }
             m.month = Some(MONTHS[date.month0() as usize]);
-            m.season = Some(season(date.month0(), m.place.as_ref().map(|p| p.1.as_str())));
-            if matches!(kind, "on_this_day" | "month_back" | "week_back" | "person_story" | "together" | "place_story") {
+            m.season = Some(season(
+                date.month0(),
+                m.place.as_ref().map(|p| p.1.as_str()),
+            ));
+            if matches!(
+                kind,
+                "on_this_day"
+                    | "month_back"
+                    | "week_back"
+                    | "person_story"
+                    | "together"
+                    | "place_story"
+            ) {
                 m.years_ago = Some((today.year() - date.year()).max(1) as i64);
             }
             if let Some(end) = facts.end {
@@ -180,16 +236,29 @@ impl Moment {
     }
 
     fn allowed_numbers(&self) -> HashSet<i64> {
-        [self.days, self.years_ago, self.span_years, self.back_after_years, Some(self.photos as i64)]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            self.days,
+            self.years_ago,
+            self.span_years,
+            self.back_after_years,
+            Some(self.photos as i64),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
 /// The year of the last visit to a place at least a month before `before`.
-fn last_visit_before(conn: &Connection, city: &str, country: &str, before: NaiveDate) -> Option<i32> {
-    let cutoff = (before - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
+fn last_visit_before(
+    conn: &Connection,
+    city: &str,
+    country: &str,
+    before: NaiveDate,
+) -> Option<i32> {
+    let cutoff = (before - chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
     conn.query_row(
         "SELECT CAST(substr(MAX(date_taken), 1, 4) AS INTEGER) FROM photos
           WHERE location_city = ?1 AND COALESCE(location_country, '') = ?2
@@ -204,7 +273,9 @@ fn last_visit_before(conn: &Connection, city: &str, country: &str, before: Naive
 /// Whether the library goes back a year before `date`: only then can a
 /// place with no earlier photos be called a first visit.
 fn has_history(conn: &Connection, date: NaiveDate) -> bool {
-    let year_before = (date - chrono::Duration::days(365)).format("%Y-%m-%d").to_string();
+    let year_before = (date - chrono::Duration::days(365))
+        .format("%Y-%m-%d")
+        .to_string();
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM photos WHERE date_taken < ?1 AND is_trashed = FALSE)",
         [year_before],
@@ -254,9 +325,15 @@ fn season(month0: u32, country: Option<&str>) -> &'static str {
     if country.is_some_and(|c| MONSOON.contains(&c)) && (5..=8).contains(&month0) {
         return "monsoon";
     }
-    let m = if country.is_some_and(|c| SOUTHERN.contains(&c)) { (month0 + 6) % 12 } else { month0 };
-    ["winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "winter"]
-        [m as usize]
+    let m = if country.is_some_and(|c| SOUTHERN.contains(&c)) {
+        (month0 + 6) % 12
+    } else {
+        month0
+    };
+    [
+        "winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn",
+        "autumn", "autumn", "winter",
+    ][m as usize]
 }
 
 fn scene_thing(scene: Scene) -> Option<&'static str> {
@@ -302,8 +379,15 @@ const EOS: usize = 2;
 const UNK: usize = 3;
 
 fn model_files() -> Option<(PathBuf, PathBuf)> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("SMRITI_TITLES_DIR").map(PathBuf::from).into_iter().collect();
-    dirs.extend(crate::bootstrap::asset_roots().into_iter().map(|r| r.join("models").join("titles")));
+    let mut dirs: Vec<PathBuf> = std::env::var_os("SMRITI_TITLES_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    dirs.extend(
+        crate::bootstrap::asset_roots()
+            .into_iter()
+            .map(|r| r.join("models").join("titles")),
+    );
     dirs.into_iter()
         .map(|d| (d.join("titles.onnx"), d.join("titles_vocab.json")))
         .find(|(m, v)| m.is_file() && v.is_file())
@@ -333,24 +417,37 @@ impl TitleWriter {
         crate::ml::runtime::OnnxRuntime::init().map_err(|e| e.to_string())?;
         let session = crate::ml::runtime::OnnxRuntime::load_cpu_model_for_interactive(&model)
             .map_err(|e| format!("title model load failed: {e}"))?;
-        let vocab: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&vocab).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let vocab: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&vocab).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         let list = |key: &str| -> Vec<String> {
             vocab[key]
                 .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
-        let src = list("src").into_iter().enumerate().map(|(i, t)| (t, i as i64)).collect();
+        let src = list("src")
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (t, i as i64))
+            .collect();
         let tgt = list("tgt");
         if tgt.len() <= UNK {
             return Err("title vocabulary is empty".into());
         }
         let max_tgt = vocab["max_tgt"].as_u64().unwrap_or(72) as usize;
         let words = list("words").into_iter().collect();
-        Ok(Self { session: Mutex::new(session), src, tgt, max_tgt, words })
+        Ok(Self {
+            session: Mutex::new(session),
+            src,
+            tgt,
+            max_tgt,
+            words,
+        })
     }
 
     fn encode(&self, src: &str) -> Vec<i64> {
@@ -360,7 +457,12 @@ impl TitleWriter {
                 None => out.push(part.to_string()),
                 Some((key, value)) if key == "people" || key == "things" => {
                     out.push(key.to_string());
-                    out.extend(value.split(',').filter(|v| !v.is_empty()).map(|v| format!("{key}:{v}")));
+                    out.extend(
+                        value
+                            .split(',')
+                            .filter(|v| !v.is_empty())
+                            .map(|v| format!("{key}:{v}")),
+                    );
                 }
                 Some((key, value)) => out.push(format!("{key}:{value}")),
             }
@@ -370,7 +472,12 @@ impl TitleWriter {
 
     /// Several drafts for `src`, drawn with `seed`, each with how sure the
     /// model was of it (mean log-probability per token).
-    fn drafts(&self, src: &str, seed: u64, banned: &HashSet<usize>) -> Result<Vec<(String, f32)>, String> {
+    fn drafts(
+        &self,
+        src: &str,
+        seed: u64,
+        banned: &HashSet<usize>,
+    ) -> Result<Vec<(String, f32)>, String> {
         let src_ids = self.encode(src);
         let n = DRAFTS;
         let mut rng = SplitMix(seed);
@@ -385,14 +492,22 @@ impl TitleWriter {
             let t = seqs[0].len();
             let src_flat: Vec<i64> = (0..n).flat_map(|_| src_ids.iter().copied()).collect();
             let tgt_flat: Vec<i64> = seqs.iter().flat_map(|s| s.iter().copied()).collect();
-            let src_t = ort::value::TensorRef::<i64>::from_array_view((vec![n as i64, src_ids.len() as i64], src_flat.as_slice()))
-                .map_err(|e| e.to_string())?;
-            let tgt_t = ort::value::TensorRef::<i64>::from_array_view((vec![n as i64, t as i64], tgt_flat.as_slice()))
-                .map_err(|e| e.to_string())?;
+            let src_t = ort::value::TensorRef::<i64>::from_array_view((
+                vec![n as i64, src_ids.len() as i64],
+                src_flat.as_slice(),
+            ))
+            .map_err(|e| e.to_string())?;
+            let tgt_t = ort::value::TensorRef::<i64>::from_array_view((
+                vec![n as i64, t as i64],
+                tgt_flat.as_slice(),
+            ))
+            .map_err(|e| e.to_string())?;
             let outputs = session
                 .run(ort::inputs!["src" => src_t, "tgt" => tgt_t])
                 .map_err(|e| e.to_string())?;
-            let (_, logits) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            let (_, logits) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| e.to_string())?;
             let v = self.tgt.len();
             for (i, seq) in seqs.iter_mut().enumerate() {
                 if done[i] {
@@ -414,8 +529,15 @@ impl TitleWriter {
             .into_iter()
             .zip(sure)
             .map(|(s, sure)| {
-                let ids: Vec<i64> = s.into_iter().skip(1).take_while(|&id| id as usize != PAD).collect();
-                let text = ids.iter().map(|&id| self.tgt[id as usize].as_str()).collect::<String>();
+                let ids: Vec<i64> = s
+                    .into_iter()
+                    .skip(1)
+                    .take_while(|&id| id as usize != PAD)
+                    .collect();
+                let text = ids
+                    .iter()
+                    .map(|&id| self.tgt[id as usize].as_str())
+                    .collect::<String>();
                 (text, sure / (ids.len() + 1) as f32)
             })
             .collect())
@@ -444,7 +566,12 @@ impl TitleWriter {
     /// The draft to use: true to the facts, well written, naming the people
     /// a story is about, and the one the model was surest of of those not
     /// like a title nearby.
-    fn choose(&self, moment: &Moment, drafts: Vec<(String, f32)>, avoid: &[String]) -> Option<String> {
+    fn choose(
+        &self,
+        moment: &Moment,
+        drafts: Vec<(String, f32)>,
+        avoid: &[String],
+    ) -> Option<String> {
         let about_people = matches!(moment.kind, "person_story" | "together" | "birthday")
             && !moment.people.is_empty();
         let mut good: Vec<(String, f32)> = drafts
@@ -505,7 +632,9 @@ fn well_written(draft: &str, known: &HashSet<String>) -> bool {
     while let Some(start) = rest.find('{') {
         plain.push_str(&rest[..start]);
         plain.push(' ');
-        let Some(end) = rest[start..].find('}') else { return false };
+        let Some(end) = rest[start..].find('}') else {
+            return false;
+        };
         if !slots.insert(&rest[start..start + end + 1]) {
             return false;
         }
@@ -523,15 +652,21 @@ fn well_written(draft: &str, known: &HashSet<String>) -> bool {
         return false;
     }
     let mut seen = HashSet::new();
-    const SMALL: [&str; 14] = ["a", "an", "the", "and", "of", "in", "on", "to", "with", "at", "by", "for", "is", "it"];
-    words.iter().filter(|w| !SMALL.contains(w)).all(|w| seen.insert(*w))
+    const SMALL: [&str; 14] = [
+        "a", "an", "the", "and", "of", "in", "on", "to", "with", "at", "by", "for", "is", "it",
+    ];
+    words
+        .iter()
+        .filter(|w| !SMALL.contains(w))
+        .all(|w| seen.insert(*w))
         && words.windows(2).all(|p| p[0] != p[1])
 }
 
 /// Wistful for looking back, anything for the rest, steady per memory.
 fn pick_tone(kind: &str, seed: u64) -> &'static str {
     let weights: [u64; 5] = match kind {
-        "on_this_day" | "week_back" | "month_back" | "person_story" | "together" | "place_story" => [1, 3, 2, 4, 3],
+        "on_this_day" | "week_back" | "month_back" | "person_story" | "together"
+        | "place_story" => [1, 3, 2, 4, 3],
         _ => [2, 3, 3, 2, 3],
     };
     let total: u64 = weights.iter().sum();
@@ -590,7 +725,9 @@ fn words(text: &str) -> Vec<String> {
 
 fn has_phrase(words: &[String], phrase: &str) -> bool {
     let p: Vec<&str> = phrase.split(' ').collect();
-    words.windows(p.len()).any(|w| w.iter().zip(&p).all(|(a, b)| a == b))
+    words
+        .windows(p.len())
+        .any(|w| w.iter().zip(&p).all(|(a, b)| a == b))
 }
 
 /// A draft says only what the moment supports (as `tools/titles/check.py`).
@@ -599,14 +736,22 @@ fn true_to(draft: &str, m: &Moment) -> bool {
     if !(2..=9).contains(&w.len()) || draft.contains("<unk>") {
         return false;
     }
-    if w.iter().any(|x| matches!(x.as_str(), "i" | "i'm" | "me" | "my" | "mine")) {
+    if w.iter()
+        .any(|x| matches!(x.as_str(), "i" | "i'm" | "me" | "my" | "mine"))
+    {
         return false;
     }
-    if !m.you && w.iter().any(|x| matches!(x.as_str(), "we" | "our" | "us" | "we're")) {
+    if !m.you
+        && w.iter()
+            .any(|x| matches!(x.as_str(), "we" | "our" | "us" | "we're"))
+    {
         return false;
     }
     // The group is a fact to write from, not words to copy.
-    if ["big group", "small group"].iter().any(|g| has_phrase(&w, g)) {
+    if ["big group", "small group"]
+        .iter()
+        .any(|g| has_phrase(&w, g))
+    {
         return false;
     }
     for (key, _) in concepts::CONCEPTS {
@@ -615,24 +760,46 @@ fn true_to(draft: &str, m: &Moment) -> bool {
         }
     }
     let lower = |o: Option<&str>| o.map(str::to_lowercase).unwrap_or_default();
-    for (list, own) in [(&MONTHS[..], lower(m.month)), (&WEEKDAYS[..], lower(m.weekday)), (&SEASONS[..], lower(m.season))] {
-        if list.iter().any(|x| x.to_lowercase() != own && has_phrase(&w, &x.to_lowercase())) {
+    for (list, own) in [
+        (&MONTHS[..], lower(m.month)),
+        (&WEEKDAYS[..], lower(m.weekday)),
+        (&SEASONS[..], lower(m.season)),
+    ] {
+        if list
+            .iter()
+            .any(|x| x.to_lowercase() != own && has_phrase(&w, &x.to_lowercase()))
+        {
             return false;
         }
     }
     let part = lower(m.daypart);
     for p in ["morning", "afternoon", "evening", "night", "tonight"] {
-        if has_phrase(&w, p) && !part.contains(p) && !(p == "night" && m.things.contains(&"night out")) {
+        if has_phrase(&w, p)
+            && !part.contains(p)
+            && !(p == "night" && m.things.contains(&"night out"))
+        {
             return false;
         }
     }
     let allowed = m.allowed_numbers();
     for x in &w {
         let n = match x.as_str() {
-            "two" => Some(2), "three" => Some(3), "four" => Some(4), "five" => Some(5),
-            "six" => Some(6), "seven" => Some(7), "eight" => Some(8), "nine" => Some(9),
-            "ten" => Some(10), "eleven" => Some(11), "twelve" => Some(12), "fifteen" => Some(15),
-            "twenty" => Some(20), "forty" => Some(40), "sixty" => Some(60), "hundred" => Some(100),
+            "two" => Some(2),
+            "three" => Some(3),
+            "four" => Some(4),
+            "five" => Some(5),
+            "six" => Some(6),
+            "seven" => Some(7),
+            "eight" => Some(8),
+            "nine" => Some(9),
+            "ten" => Some(10),
+            "eleven" => Some(11),
+            "twelve" => Some(12),
+            "fifteen" => Some(15),
+            "twenty" => Some(20),
+            "forty" => Some(40),
+            "sixty" => Some(60),
+            "hundred" => Some(100),
             d if d.chars().all(|c| c.is_ascii_digit()) => d.parse().ok(),
             _ => None,
         };
@@ -697,7 +864,9 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(time: std::time::Duration) -> Self {
-        Self { until: std::time::Instant::now() + time }
+        Self {
+            until: std::time::Instant::now() + time,
+        }
     }
 
     fn left(&self) -> bool {
@@ -720,7 +889,16 @@ pub fn title_for(
     budget: &Budget,
 ) -> Option<String> {
     writer()?;
-    title_from(conn, kind, ids, &Facts::gather(conn, ids), today, key, avoid, budget)
+    title_from(
+        conn,
+        kind,
+        ids,
+        &Facts::gather(conn, ids),
+        today,
+        key,
+        avoid,
+        budget,
+    )
 }
 
 /// [`title_for`], with the facts already gathered.
@@ -761,7 +939,11 @@ pub fn title_from(
 
 fn saved(conn: &Connection, key: &str) -> Option<Vec<(String, f32)>> {
     let text: String = conn
-        .query_row("SELECT drafts FROM written_titles WHERE key = ?1", [key], |r| r.get(0))
+        .query_row(
+            "SELECT drafts FROM written_titles WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
         .ok()?;
     Some(
         text.lines()
@@ -803,7 +985,11 @@ fn later(conn: &Connection, kind: &'static str, ids: &[i64], today: NaiveDate, k
         return;
     };
     let pending = PENDING.get_or_init(Default::default);
-    if !pending.lock().map(|mut p| p.insert(key.to_string())).unwrap_or(false) {
+    if !pending
+        .lock()
+        .map(|mut p| p.insert(key.to_string()))
+        .unwrap_or(false)
+    {
         return;
     }
     let queue = QUEUE.get_or_init(|| {
@@ -815,7 +1001,15 @@ fn later(conn: &Connection, kind: &'static str, ids: &[i64], today: NaiveDate, k
                 while let Ok(job) = receive.recv() {
                     if let Ok(conn) = Connection::open(&job.db) {
                         let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-                        title_for(&conn, job.kind, &job.ids, job.today, &job.key, &[], &Budget::new(long));
+                        title_for(
+                            &conn,
+                            job.kind,
+                            &job.ids,
+                            job.today,
+                            &job.key,
+                            &[],
+                            &Budget::new(long),
+                        );
                     }
                     if let Ok(mut p) = pending.lock() {
                         p.remove(&job.key);
@@ -831,7 +1025,13 @@ fn later(conn: &Connection, kind: &'static str, ids: &[i64], today: NaiveDate, k
         Mutex::new(send)
     });
     if let Ok(send) = queue.lock() {
-        let _ = send.send(Job { db, kind, ids: ids.to_vec(), today, key: key.to_string() });
+        let _ = send.send(Job {
+            db,
+            kind,
+            ids: ids.to_vec(),
+            today,
+            key: key.to_string(),
+        });
     }
 }
 
@@ -901,14 +1101,23 @@ mod tests {
     fn writes_with_the_model() {
         let writer = TitleWriter::load().expect("model installed in models/titles");
         let mut written = Vec::new();
-        for (i, things) in [vec!["beach", "sunset"], vec!["cake", "candles"], vec!["mountains", "mist"], vec!["rain", "tea"]]
-            .into_iter()
-            .enumerate()
+        for (i, things) in [
+            vec!["beach", "sunset"],
+            vec!["cake", "candles"],
+            vec!["mountains", "mist"],
+            vec!["rain", "tea"],
+        ]
+        .into_iter()
+        .enumerate()
         {
             let m = Moment { things, ..moment() };
             let started = std::time::Instant::now();
             let t = writer.write(&m, seed_of(&format!("trip-{i}")), &written);
-            println!("{:?} -> {t:?} ({} ms)", m.things, started.elapsed().as_millis());
+            println!(
+                "{:?} -> {t:?} ({} ms)",
+                m.things,
+                started.elapsed().as_millis()
+            );
             assert!(t.as_deref().is_some_and(|t| !t.contains('{')));
             written.push(t.unwrap());
         }
