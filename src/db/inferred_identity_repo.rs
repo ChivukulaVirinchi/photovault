@@ -38,31 +38,8 @@ impl<'a> InferredIdentityRepo<'a> {
     }
 
     fn refresh_cluster_stats(&self, cluster_id: i64) -> SqliteResult<()> {
-        self.conn.execute(
-            r#"
-            UPDATE face_clusters SET
-                face_count = (SELECT COUNT(*) FROM faces WHERE cluster_id = ?1),
-                photo_count = (
-                    SELECT COUNT(DISTINCT photo_id)
-                    FROM (
-                        SELECT photo_id FROM faces WHERE cluster_id = ?1
-                        UNION
-                        SELECT photo_id FROM photo_inferred_identities WHERE cluster_id = ?1
-                    )
-                ),
-                representative_face_id = (
-                    SELECT id
-                    FROM faces
-                    WHERE cluster_id = ?1
-                    ORDER BY confidence DESC
-                    LIMIT 1
-                ),
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?1
-            "#,
-            params![cluster_id],
-        )?;
-
-        Ok(())
+        self.conn
+            .execute(crate::db::face_repo::CLUSTER_STATS, params![cluster_id])
+            .map(|_| ())
     }
 }

@@ -230,7 +230,7 @@
 <div class="page" bind:this={pageEl} onscroll={saveScroll}>
   {#if groups.length === 0}
     <div class="empty">
-      <p>No burst groups yet. Run detection — it'll look for shots taken in quick succession.</p>
+      <p>No bursts. When you take several near-identical shots in a row, they gather here so you can keep the best.</p>
       <button class="primary" onclick={run} disabled={running}>
         {running ? "Looking…" : "Find bursts"}
       </button>

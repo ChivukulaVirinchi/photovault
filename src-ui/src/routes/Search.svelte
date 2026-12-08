@@ -527,8 +527,8 @@
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
           await trash.restore(ids, session);
-          if (!mounted || query !== q.trim() || !results) return;
           photoVisibility.markRestored(ids);
+          if (!mounted || query !== q.trim() || !results) return;
           const nextPhotos = results.photos.slice();
           for (const entry of snapshot) {
             nextPhotos.splice(Math.min(entry.idx, nextPhotos.length), 0, entry.photo);

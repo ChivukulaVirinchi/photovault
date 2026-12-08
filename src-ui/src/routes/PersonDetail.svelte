@@ -33,6 +33,7 @@
   let person = $state<PersonDto | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
   let personPhotoIds = $state<number[]>([]);
+  let moreOpen = $state(false);
   let editing = $state(false);
   let editName = $state("");
   let error = $state<string | null>(null);
@@ -69,7 +70,7 @@
     if (!person || actionBusy) return;
     const seq = loadSeq;
     const personId = id;
-    const label = person.name ?? `Person ${person.id}`;
+    const label = person.name ?? "this face";
     if (!confirm(`Remove ${label} as a person?\n\nTheir photos stay. Smriti won't group these faces into a person again.`)) return;
     try {
       actionBusy = true;
@@ -121,8 +122,8 @@
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
           await trash.restore(ids, session);
-          if (!mounted || personId !== id) return;
           photoVisibility.markRestored(ids);
+          if (!mounted || personId !== id) return;
           const next = photos.slice();
           for (const e of snapshot) {
             const at = Math.min(e.idx, next.length);
@@ -459,6 +460,11 @@
   $effect(() => { void id; load(); });
 </script>
 
+<svelte:window
+  onclick={(e) => { if (moreOpen && !(e.target as Element).closest(".more")) moreOpen = false; }}
+  onkeydown={(e) => { if (moreOpen && e.key === "Escape") { moreOpen = false; e.stopPropagation(); } }}
+/>
+
 {#if person}
   {@const p = person}
   <div class="hero">
@@ -486,25 +492,31 @@
           <button class="primary" onclick={save} disabled={actionBusy}>Save</button>
           <button class="ghost" onclick={() => (editing = false)} disabled={actionBusy}>Cancel</button>
         {:else}
-          <button class="ghost" onclick={() => (editing = true)} disabled={actionBusy}>
+          <button class={p.name ? "ghost" : "primary"} onclick={() => (editing = true)} disabled={actionBusy}>
             {p.name ? "Rename" : "Name them"}
           </button>
-          <button class="ghost" onclick={() => (showMergeDialog = true)} disabled={actionBusy}>Merge…</button>
           <button class="ghost" onclick={() => (showKSimilarDialog = true)} disabled={actionBusy}>
             <Search size={14} strokeWidth={1.75} />
             Find more like this
           </button>
-          <button class="ghost" onclick={toggleMemories} disabled={actionBusy}>
-            {hiddenFromMemories ? "Show in memories" : "Hide from memories"}
-          </button>
-          {#if !p.is_you}
-            <button class="ghost" onclick={thisIsMe} disabled={actionBusy}>This is me</button>
-            <button class="ghost" onclick={toggleSetAside} disabled={actionBusy}
-              title="Not someone you keep up with: left out of People, titles and questions. Their photos stay.">
-              {p.set_aside ? "Bring back" : "Set aside"}
-            </button>
-          {/if}
-          <button class="danger" onclick={notAPerson} disabled={actionBusy}>Not a person</button>
+          <!-- The rest, out of the way until wanted. -->
+          <details class="more" bind:open={moreOpen}>
+            <summary class="ghost" aria-label="More">More</summary>
+            <div class="menu" role="menu" onclickcapture={() => (moreOpen = false)}>
+              <button role="menuitem" onclick={() => (showMergeDialog = true)} disabled={actionBusy}>Merge with someone…</button>
+              <button role="menuitem" onclick={toggleMemories} disabled={actionBusy}>
+                {hiddenFromMemories ? "Show in memories" : "Hide from memories"}
+              </button>
+              {#if !p.is_you}
+                <button role="menuitem" onclick={thisIsMe} disabled={actionBusy}>This is me</button>
+                <button role="menuitem" onclick={toggleSetAside} disabled={actionBusy}
+                  title="Not someone you keep up with: left out of People, titles and questions. Their photos stay.">
+                  {p.set_aside ? "Bring back" : "Set aside"}
+                </button>
+              {/if}
+              <button role="menuitem" class="danger-item" onclick={notAPerson} disabled={actionBusy}>Not a person</button>
+            </div>
+          </details>
         {/if}
       {/snippet}
     </DetailHeader>
@@ -713,4 +725,40 @@
   @media (max-width: 720px) {
     .portrait { width: 44px; height: 44px; }
   }
+  .more { position: relative; }
+  .more summary {
+    list-style: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    min-height: 34px;
+    padding: 0 var(--s-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+  }
+  .more summary::-webkit-details-marker { display: none; }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 20;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--bg-card);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
+  }
+  .menu button {
+    text-align: left;
+    background: none;
+    border: 0;
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink);
+  }
+  .menu button:hover { background: var(--bg-paper); }
+  .menu .danger-item { color: var(--hot); }
 </style>

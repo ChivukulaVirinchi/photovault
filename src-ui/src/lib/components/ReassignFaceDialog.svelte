@@ -43,11 +43,9 @@
 
   const filteredPeople = $derived.by(() => {
     const q = filter.trim().toLowerCase();
-    return allPeople.filter((c) => {
-      if (!q) return true;
-      return (c.name ?? "").toLowerCase().includes(q) ||
-        `person ${c.id}`.includes(q);
-    });
+    return allPeople
+      .filter((c) => !q || (c.name ?? "").toLowerCase().includes(q))
+      .sort((a, b) => Number(!!b.name) - Number(!!a.name) || b.photo_count - a.photo_count);
   });
 
   async function loadSuggestions() {
@@ -232,7 +230,7 @@
                   <Users size={14} strokeWidth={1.75} />
                 {/if}
               </span>
-              <span class="name">{c.name ?? `Person ${c.id}`}</span>
+              <span class="name">{c.name ?? "Unnamed"}</span>
               <span class="count mono">{c.photo_count}</span>
             </button>
           </li>

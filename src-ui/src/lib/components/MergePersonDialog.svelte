@@ -27,11 +27,10 @@
 
   const filtered = $derived.by(() => {
     const q = filter.trim().toLowerCase();
-    return all.filter((c) => {
-      if (c.id === source.id) return false;
-      if (!q) return true;
-      return (c.name ?? "").toLowerCase().includes(q);
-    });
+    // Named people first: they're who a face usually turns out to be.
+    return all
+      .filter((c) => c.id !== source.id && (!q || (c.name ?? "").toLowerCase().includes(q)))
+      .sort((a, b) => Number(!!b.name) - Number(!!a.name) || b.photo_count - a.photo_count);
   });
 
   async function load() {
@@ -48,12 +47,11 @@
 
   async function pick(target: PersonDto) {
     if (busy) return;
-    const sourceLabel = source.name ?? `Person ${source.id}`;
-    const targetLabel = target.name ?? `Person ${target.id}`;
+    const targetLabel = target.name ?? "them";
     busy = true;
     try {
       const { person: merged, undo } = await people.merge(source.id, target.id);
-      toasts.undoable(`Merged ${sourceLabel} into ${targetLabel}`, async () => { await people.unmerge(undo); });
+      toasts.undoable(`Joined with ${targetLabel}.`, async () => { await people.unmerge(undo); });
       if (!mounted) return;
       onsuccess?.(merged);
       onclose();
@@ -93,8 +91,8 @@
 <div class="overlay" onclick={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
   <div class="dialog pv-dialog" onkeydown={onKey} role="dialog" use:trapFocus tabindex="-1" aria-modal="true" aria-label="Merge person">
     <header>
-      <h3>Merge {source.name ?? `Person ${source.id}`} into…</h3>
-      <p class="hint">Pick the person this is the same as. Faces and identities will combine into the chosen target.</p>
+      <h3>{source.name ? `Who else is ${source.name}?` : "Who is this?"}</h3>
+      <p class="hint">Pick the same person. Their photos come together, and you can undo it.</p>
     </header>
 
     {#if error}<p class="error">{error}</p>{/if}
@@ -115,7 +113,7 @@
                 <Users size={14} strokeWidth={1.75} />
               {/if}
             </span>
-            <span class="name">{c.name ?? `Person ${c.id}`}</span>
+            <span class="name">{c.name ?? "Unnamed"}</span>
             <span class="count mono">{c.photo_count}</span>
           </button>
         </li>

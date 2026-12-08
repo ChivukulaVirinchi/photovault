@@ -568,6 +568,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(after_restore, (2, 2, 2));
+        // The portrait chosen meanwhile stays: faces shown for people don't jump about.
+        assert_eq!(after_restore, (2, 2, 1));
     }
 }

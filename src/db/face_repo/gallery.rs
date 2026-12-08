@@ -8,6 +8,52 @@ use crate::ml::FaceEmbedding;
 
 use super::{FaceClusterRecord, FaceRepo};
 
+/// Counts and portrait for one person (`?1`), worked out again from
+/// their faces.
+pub(crate) const CLUSTER_STATS: &str = r#"
+            UPDATE face_clusters SET
+                face_count = (
+                    SELECT COUNT(*)
+                    FROM faces f
+                    JOIN photos p ON p.id = f.photo_id
+                    WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
+                ),
+                photo_count = (
+                    SELECT COUNT(DISTINCT photo_id)
+                    FROM (
+                        SELECT f.photo_id
+                        FROM faces f
+                        JOIN photos p ON p.id = f.photo_id
+                        WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
+                        UNION
+                        SELECT pii.photo_id
+                        FROM photo_inferred_identities pii
+                        JOIN photos p ON p.id = pii.photo_id
+                        WHERE pii.cluster_id = ?1 AND p.is_trashed = FALSE
+                    )
+                ),
+                -- The face shown for them stays put while it's still theirs.
+                representative_face_id = COALESCE(
+                    (
+                        SELECT f.id
+                        FROM faces f
+                        JOIN photos p ON p.id = f.photo_id
+                        WHERE f.id = face_clusters.representative_face_id
+                          AND f.cluster_id = ?1 AND p.is_trashed = FALSE
+                    ),
+                    (
+                        SELECT f.id
+                        FROM faces f
+                        JOIN photos p ON p.id = f.photo_id
+                        WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
+                        ORDER BY f.confidence DESC
+                        LIMIT 1
+                    )
+                ),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?1
+            "#;
+
 impl<'a> FaceRepo<'a> {
     pub fn refresh_all_galleries(&self) -> SqliteResult<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -163,43 +209,7 @@ impl<'a> FaceRepo<'a> {
         tx: &rusqlite::Transaction<'_>,
         cluster_id: i64,
     ) -> SqliteResult<()> {
-        tx.execute(
-            r#"
-            UPDATE face_clusters SET
-                face_count = (
-                    SELECT COUNT(*)
-                    FROM faces f
-                    JOIN photos p ON p.id = f.photo_id
-                    WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
-                ),
-                photo_count = (
-                    SELECT COUNT(DISTINCT photo_id)
-                    FROM (
-                        SELECT f.photo_id
-                        FROM faces f
-                        JOIN photos p ON p.id = f.photo_id
-                        WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
-                        UNION
-                        SELECT pii.photo_id
-                        FROM photo_inferred_identities pii
-                        JOIN photos p ON p.id = pii.photo_id
-                        WHERE pii.cluster_id = ?1 AND p.is_trashed = FALSE
-                    )
-                ),
-                representative_face_id = (
-                    SELECT f.id
-                    FROM faces f
-                    JOIN photos p ON p.id = f.photo_id
-                    WHERE f.cluster_id = ?1 AND p.is_trashed = FALSE
-                    ORDER BY f.confidence DESC
-                    LIMIT 1
-                ),
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?1
-            "#,
-            params![cluster_id],
-        )?;
-
+        tx.execute(CLUSTER_STATS, params![cluster_id])?;
         Ok(())
     }
 

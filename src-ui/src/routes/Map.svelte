@@ -71,6 +71,7 @@
   let markerThumbnailCancels: Array<() => void> = [];
   let pinCount = $state(0);
   let loading = $state(false);
+  let noPlaces = $state(false);
   let error = $state<string | null>(null);
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
   let cluster: Supercluster<PinFeature["properties"]> | null = null;
@@ -370,6 +371,7 @@
     try {
       const pins = await routeCache.get("map:all-pins", () => mapApi.pinsAll());
       if (disposed) return;
+      noPlaces = pins.length === 0;
       if (pins.length >= ALL_PINS_CAP) {
         usingViewportPins = true;
         cluster = null;
@@ -661,6 +663,9 @@
 <div class="map-wrap">
   <div class="canvas" bind:this={containerEl}></div>
   <div class="vignette" aria-hidden="true"></div>
+  {#if noPlaces}
+    <p class="no-places">None of these photos say where they were taken yet. Photos from a phone with location on will appear here.</p>
+  {/if}
 
   {#if drawerOpen && drawerRef}
     {@const dp = drawerRef}
@@ -730,6 +735,21 @@
     50% { opacity: 1; }
   }
 
+  .no-places {
+    position: absolute;
+    top: var(--s-6);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 440px;
+    margin: 0;
+    padding: var(--s-3) var(--s-5);
+    border-radius: var(--r-md);
+    background: var(--bg-elev);
+    color: var(--ink);
+    text-align: center;
+    z-index: 2;
+    pointer-events: none;
+  }
   .map-wrap {
     flex: 1;
     position: relative;

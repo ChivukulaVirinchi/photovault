@@ -97,8 +97,8 @@
         `${result.count} ${result.count === 1 ? "photo" : "photos"} moved to trash`,
         async () => {
           await trash.restore(ids, session);
-          if (!mounted || memoryId !== id) return;
           photoVisibility.markRestored(ids);
+          if (!mounted || memoryId !== id) return;
           const next = photos.slice();
           for (const e of snapshot) {
             const at = Math.min(e.idx, next.length);

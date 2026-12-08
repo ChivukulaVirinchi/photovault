@@ -1,5 +1,6 @@
 import { routeCache } from "./routeCache.svelte";
 import { dataRevision } from "./dataRevision.svelte";
+import { libraryStore } from "./library.svelte";
 
 class PhotoVisibilityStore {
   trashedIds = $state<Set<number>>(new Set());
@@ -11,6 +12,7 @@ class PhotoVisibilityStore {
     for (const id of ids) next.add(id);
     this.trashedIds = next;
     this.version += 1;
+    libraryStore.photoCount = Math.max(0, libraryStore.photoCount - ids.length);
     // Trash contents and map pins change the moment a photo is trashed.
     routeCache.invalidate("trash");
     routeCache.invalidate("map");
@@ -24,6 +26,7 @@ class PhotoVisibilityStore {
     for (const id of ids) next.delete(id);
     this.trashedIds = next;
     this.version += 1;
+    libraryStore.photoCount += ids.length;
     routeCache.invalidate("trash");
     routeCache.invalidate("map");
     dataRevision.bump();

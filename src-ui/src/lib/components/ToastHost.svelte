@@ -1,5 +1,6 @@
 <script lang="ts">
   import { toasts } from "../stores/toast.svelte";
+  import { commandErrorMessage } from "../api";
   import CheckCircle2 from "lucide-svelte/icons/check-circle-2";
   import AlertCircle from "lucide-svelte/icons/alert-circle";
   import Info from "lucide-svelte/icons/info";
@@ -19,7 +20,7 @@
     if (undoing.has(id)) return;
     undoing = new Set([...undoing, id]);
     if (onUndo) {
-      try { await onUndo(); } catch { /* the action's caller handles its own errors */ }
+      try { await onUndo(); } catch (e) { toasts.error(`Couldn't undo: ${commandErrorMessage(e)}`); }
     }
     undoing = new Set([...undoing].filter((item) => item !== id));
     toasts.dismiss(id);

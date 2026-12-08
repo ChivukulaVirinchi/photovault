@@ -18,7 +18,6 @@
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import Info from "lucide-svelte/icons/info";
   import Fullscreen from "lucide-svelte/icons/fullscreen";
-  import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import RotateCw from "lucide-svelte/icons/rotate-cw";
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
@@ -539,8 +538,8 @@
         isVideo ? "Video moved to trash" : "Photo moved to trash",
         async () => {
           await trash.restore([id], session);
-          if (!mounted) return;
           photoVisibility.markRestored([id]);
+          if (!mounted) return;
           // Re-load the trashed-then-restored photo back into view.
           gotoId(id);
         },
@@ -882,10 +881,7 @@
             <Fullscreen size={16} strokeWidth={1.75} />
           </button>
           <span class="sep"></span>
-          <button class="tool" onclick={rotateCcw} title="Rotate left ([)" aria-label="Rotate counter-clockwise">
-            <RotateCcw size={16} strokeWidth={1.75} />
-          </button>
-          <button class="tool" onclick={rotateCw} title="Rotate right (])" aria-label="Rotate clockwise">
+          <button class="tool" onclick={rotateCw} title="Rotate (] or [)" aria-label="Rotate clockwise">
             <RotateCw size={16} strokeWidth={1.75} />
           </button>
           <span class="sep"></span>
@@ -1011,9 +1007,11 @@
         />
       {/if}
 
-      <!-- Filename -->
+      <!-- When and where: how a photo is remembered. -->
       {#if photo}
-        <div class="filename mono" title={photo.file_path}>{photo.file_name}</div>
+        <div class="filename" title={photo.file_path}>
+          {[photo.date_taken ? fmtDate(photo.date_taken) : photo.file_name, photo.location?.city].filter(Boolean).join(" · ")}
+        </div>
       {/if}
     </div>
 

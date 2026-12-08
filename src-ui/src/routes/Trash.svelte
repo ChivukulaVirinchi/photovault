@@ -113,8 +113,8 @@
     try {
       actionBusy = true;
       await trash.restore(ids, session);
-      if (!mounted || seq !== loadSeq) return;
       photoVisibility.markRestored(ids);
+      if (!mounted || seq !== loadSeq) return;
       selection.clear();
       await load();
     } catch (e) {
@@ -205,11 +205,12 @@
       {stats.count.toLocaleString()}{" "}<span class="muted">{stats.count === 1 ? "photo" : "photos"} · {formatBytes(stats.total_size)}</span>
     </span>
   {/if}
-  <button onclick={restore} disabled={selectedTrashCount === 0 || actionBusy}>
-    Restore{#if selectedTrashCount > 0}{" "}<span class="mono">{selectedTrashCount}</span>{/if}
-  </button>
-  <button class="danger" onclick={deleteForever} disabled={selectedTrashCount === 0 || actionBusy}>Delete forever</button>
-  <button class="danger" onclick={emptyTrash} disabled={items.length === 0 || actionBusy}>Empty</button>
+  {#if selectedTrashCount > 0}
+    <button onclick={restore} disabled={actionBusy}>Restore <span class="mono">{selectedTrashCount}</span></button>
+    <button class="danger" onclick={deleteForever} disabled={actionBusy}>Delete forever</button>
+  {:else if items.length > 0}
+    <button class="danger" onclick={emptyTrash} disabled={actionBusy}>Empty trash</button>
+  {/if}
 </PageHeader>
 
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { libraryStore } from "./lib/stores/library.svelte";
   import { settingsStore } from "./lib/stores/settings.svelte";
   import { updates } from "./lib/stores/updates.svelte";
@@ -263,6 +263,17 @@
     const path = route.path;
     if (!libraryStore.isOpen || !PRIMARY_TABS.has(path) || visitedTabs.has(path)) return;
     visitedTabs = new Set([...visitedTabs, path]);
+  });
+
+  // Pages left open in the background go stale when photos change. Drop
+  // them so the next visit loads fresh; Timeline, Search and Insights keep
+  // up by themselves.
+  $effect(() => {
+    void dataRevision.version;
+    untrack(() => {
+      const keep = new Set(["/timeline", "/search", "/insights", route.path]);
+      visitedTabs = new Set([...visitedTabs].filter((t) => keep.has(t)));
+    });
   });
 
   $effect(() => {

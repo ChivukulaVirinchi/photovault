@@ -10,6 +10,7 @@ mod write;
 use rusqlite::Connection;
 
 pub use undo::{FaceSnapshot, FaceState};
+pub(crate) use gallery::CLUSTER_STATS;
 
 use crate::ml::FaceEmbedding;
 

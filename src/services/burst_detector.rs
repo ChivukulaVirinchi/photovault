@@ -368,11 +368,11 @@ impl BurstDetector {
             .grayscale()
             .resize_exact(48, 48, FilterType::Triangle)
             .to_luma8();
-        let mut sig = Vec::with_capacity(48 * 48);
-        for px in gray.pixels() {
-            sig.push(f32::from(px.0[0]) / 255.0);
-        }
-        sig
+        // Brightness around the image's own mean, so similarity measures
+        // shared shapes. Raw pixels are all positive, which made any two
+        // photos look about 90% alike.
+        let mean = gray.pixels().map(|px| f32::from(px.0[0])).sum::<f32>() / (48.0 * 48.0);
+        gray.pixels().map(|px| (f32::from(px.0[0]) - mean) / 255.0).collect()
     }
 
     fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
@@ -389,8 +389,10 @@ impl BurstDetector {
             b_norm += y * y;
         }
 
-        if a_norm <= f32::EPSILON || b_norm <= f32::EPSILON {
-            return 0.0;
+        // A featureless frame (blank wall, dark sky) only matches another.
+        let (a_flat, b_flat) = (a_norm <= f32::EPSILON, b_norm <= f32::EPSILON);
+        if a_flat || b_flat {
+            return if a_flat && b_flat { 1.0 } else { 0.0 };
         }
 
         dot / (a_norm.sqrt() * b_norm.sqrt())
@@ -437,6 +439,16 @@ mod tests {
         let b = BurstDetector::signature_from_image(&img);
         let sim = BurstDetector::cosine_similarity(&a, &b);
         assert!(sim > 0.999);
+    }
+
+    #[test]
+    fn different_photos_are_not_alike() {
+        let left_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 230 } else { 40 }])));
+        let top_lit = DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |_, y| image::Luma([if y < 32 { 230 } else { 40 }])));
+        let a = BurstDetector::signature_from_image(&left_lit);
+        let b = BurstDetector::signature_from_image(&top_lit);
+        assert!(BurstDetector::cosine_similarity(&a, &b) < 0.3);
+        assert!(BurstDetector::cosine_similarity(&a, &a) > 0.99);
     }
 
     #[test]
