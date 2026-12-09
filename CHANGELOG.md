@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to replace itself.
 
 ### Changed
+- Every photo's faces are looked at once more with the corrected face
+  finder. Each face found again keeps its person, its name and every
+  decision about it, and only gets the better reading; faces missed
+  before are added.
 - Memories show the best photos of each moment instead of everything from
   that day: screenshots, tiny images, copies and look-alikes stay out,
   favourites and faces lead, and the cover is the best photo.
@@ -80,8 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saved crops, without changing anything else about them.
 - Faces are found where they really are: photos are no longer squashed
   square before looking for faces, and face positions were off by half a
-  step. This makes faces found from now on line up better, so they match
-  their person more closely. Faces already found are left as they are.
+  step. Faces now line up better, so they match their person more
+  closely.
 - An external drive that disconnects (unplugged, asleep, a loose cable) no
   longer closes Smriti. It pauses its work, says the drive disconnected, and
   carries on when the drive is back. Libraries on external drives no longer

@@ -1222,6 +1222,42 @@ fn flush_result_chunk(
         .map_err(|e| format!("Failed to begin chunk transaction: {}", e))?;
 
     for result in chunk {
+        let rescan: bool = tx
+            .query_row(
+                "SELECT face_rescan = 1 AND faces_processed = TRUE FROM photos WHERE id = ?1",
+                [result.photo_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if rescan {
+            if result.had_error && result.faces.is_empty() {
+                // Couldn't look again: the faces found before stay as they are.
+                if !was_cancelled {
+                    let _ = tx.execute(
+                        "UPDATE photos SET face_rescan = 0 WHERE id = ?1",
+                        [result.photo_id],
+                    );
+                    photos_added += 1;
+                }
+                continue;
+            }
+            match rescan_photo_faces(&tx, result) {
+                Ok((updated, added)) => {
+                    crops.extend(updated);
+                    faces_added += added.len();
+                    crops.extend(added);
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to update faces of photo {}: {e}", result.photo_id)
+                }
+            }
+            let _ = tx.execute(
+                "UPDATE photos SET face_rescan = 0, brightness = ?2 WHERE id = ?1",
+                rusqlite::params![result.photo_id, result.brightness],
+            );
+            photos_added += 1;
+            continue;
+        }
         if result.had_error && result.faces.is_empty() {
             // Count the failure, and give up (mark processed) only after
             // MAX_FACE_ATTEMPTS runs, so a transient problem — drive
@@ -1281,7 +1317,7 @@ fn flush_result_chunk(
         // runs and propagation lookups can read it from SQL instead of
         // re-decoding the JPEG to compute luma again.
         let _ = tx.execute(
-            "UPDATE photos SET faces_processed = TRUE, brightness = ?2 WHERE id = ?1",
+            "UPDATE photos SET faces_processed = TRUE, face_rescan = 0, brightness = ?2 WHERE id = ?1",
             rusqlite::params![result.photo_id, result.brightness],
         );
         photos_added += 1;
@@ -1314,6 +1350,102 @@ fn flush_result_chunk(
     }
 
     Ok((faces_added, photos_added))
+}
+
+/// A face found again by a newer detector counts as the same face when its
+/// box overlaps the old one this much.
+const RESCAN_SAME_FACE_IOU: f32 = 0.4;
+
+/// Look again at a photo whose faces an older detector found. A face found
+/// again keeps its row — its person, name and every decision about it —
+/// and only gets the better reading (embedding, quality, sharpness, crop);
+/// one the user said is not a face is left alone. Faces found for the first
+/// time are added. Faces not found again stay as they were.
+/// Returns the crops to write: (updated, added).
+#[allow(clippy::type_complexity)]
+fn rescan_photo_faces<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    result: &'a PhotoFaceResult,
+) -> rusqlite::Result<(
+    Vec<(i64, &'a image::RgbImage)>,
+    Vec<(i64, &'a image::RgbImage)>,
+)> {
+    let old: Vec<(i64, (f32, f32, f32, f32), i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, bbox_x, bbox_y, bbox_width, bbox_height, COALESCE(user_confirmed, 0)
+               FROM faces WHERE photo_id = ?1",
+        )?;
+        let rows = stmt.query_map([result.photo_id], |r| {
+            Ok((
+                r.get(0)?,
+                (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                r.get(5)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Best overlaps first, each old and new face used once.
+    let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+    for (ni, face) in result.faces.iter().enumerate() {
+        for (oi, (_, bbox, _)) in old.iter().enumerate() {
+            let o = manual::iou(face.bbox_normalized, *bbox);
+            if o >= RESCAN_SAME_FACE_IOU {
+                pairs.push((o, ni, oi));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut new_used = vec![false; result.faces.len()];
+    let mut old_used = vec![false; old.len()];
+    let mut updated = Vec::new();
+    for (_, ni, oi) in pairs {
+        if new_used[ni] || old_used[oi] {
+            continue;
+        }
+        new_used[ni] = true;
+        old_used[oi] = true;
+        let (id, _, decision) = old[oi];
+        if decision < 0 {
+            continue;
+        }
+        let face = &result.faces[ni];
+        let bytes = face.embedding.to_bytes();
+        tx.execute(
+            "UPDATE faces SET embedding = ?2, confidence = ?3, sharpness = ?4, quality = ?5
+              WHERE id = ?1",
+            rusqlite::params![id, bytes, face.confidence, face.sharpness, face.quality],
+        )?;
+        tx.execute(
+            "UPDATE person_gallery_embeddings SET embedding = ?2 WHERE face_id = ?1",
+            rusqlite::params![id, bytes],
+        )?;
+        updated.push((id, &face.aligned_face));
+    }
+    let mut added = Vec::new();
+    for (ni, face) in result.faces.iter().enumerate() {
+        if new_used[ni] {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO faces (
+                photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
+                confidence, embedding, sharpness, quality
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                result.photo_id,
+                face.bbox_normalized.0,
+                face.bbox_normalized.1,
+                face.bbox_normalized.2,
+                face.bbox_normalized.3,
+                face.confidence,
+                face.embedding.to_bytes(),
+                face.sharpness,
+                face.quality,
+            ],
+        )?;
+        added.push((tx.last_insert_rowid(), &face.aligned_face));
+    }
+    Ok((updated, added))
 }
 
 mod clustering;
@@ -1411,5 +1543,109 @@ mod background_budget_tests {
             "24-core sessions must not be single-threaded"
         );
         assert_eq!(background_face_budget(64), (8, 5, 47));
+    }
+}
+
+#[cfg(test)]
+mod rescan_tests {
+    use super::*;
+
+    fn face(bbox: (f32, f32, f32, f32), first: f32) -> FaceInsert {
+        let mut v = vec![0.0f32; 512];
+        v[0] = first;
+        v[1] = 1.0;
+        FaceInsert {
+            bbox_normalized: bbox,
+            confidence: 0.9,
+            sharpness: 200.0,
+            quality: Some(23.0),
+            embedding: FaceEmbedding::new(ndarray::Array1::from_vec(v)),
+            aligned_face: image::RgbImage::new(112, 112),
+        }
+    }
+
+    #[test]
+    fn rescan_keeps_people_and_decisions_and_adds_missed_faces() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_for_drive(dir.path()).unwrap();
+        crate::db::create_schema(&db.conn).unwrap();
+        let old = face((0.0, 0.0, 0.0, 0.0), 0.0).embedding.to_bytes();
+        db.conn
+            .execute_batch(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size, faces_processed, face_rescan)
+                 VALUES (1, 'a.jpg', 'a.jpg', 'h', 1, 1, 1);
+                 INSERT INTO face_clusters (id, name, face_count, photo_count) VALUES (7, 'Amma', 1, 1);",
+            )
+            .unwrap();
+        for (id, x, cluster, decision) in [(10, 0.1f32, Some(7i64), 1i64), (11, 0.6, None, -1)] {
+            db.conn
+                .execute(
+                    "INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
+                        confidence, embedding, cluster_id, user_confirmed)
+                     VALUES (?1, 1, ?2, 0.1, 0.2, 0.2, 0.8, ?3, ?4, ?5)",
+                    rusqlite::params![id, x, old, cluster, decision],
+                )
+                .unwrap();
+        }
+        db.conn
+            .execute(
+                "INSERT INTO person_gallery_embeddings (cluster_id, face_id, embedding, quality_score, source)
+                 VALUES (7, 10, ?1, 1.0, 'user_confirmed')",
+                [&old],
+            )
+            .unwrap();
+
+        let result = PhotoFaceResult {
+            photo_id: 1,
+            file_path: "a.jpg".into(),
+            faces: vec![
+                face((0.11, 0.1, 0.2, 0.2), 0.5),   // Amma's face, found again
+                face((0.61, 0.1, 0.2, 0.2), 0.5),   // the "not a face"
+                face((0.35, 0.6, 0.15, 0.15), 0.5), // missed before
+            ],
+            taken_ts: None,
+            brightness: 0.5,
+            had_error: false,
+        };
+        let tx = db.conn.unchecked_transaction().unwrap();
+        let (updated, added) = rescan_photo_faces(&tx, &result).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(updated.iter().map(|u| u.0).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(added.len(), 1);
+
+        let new = result.faces[0].embedding.to_bytes();
+        let (cluster, decision, emb, quality): (Option<i64>, i64, Vec<u8>, Option<f64>) = db
+            .conn
+            .query_row(
+                "SELECT cluster_id, user_confirmed, embedding, quality FROM faces WHERE id = 10",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((cluster, decision, quality), (Some(7), 1, Some(23.0)));
+        assert_eq!(emb, new);
+        let gallery: Vec<u8> = db
+            .conn
+            .query_row(
+                "SELECT embedding FROM person_gallery_embeddings WHERE face_id = 10",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gallery, new);
+        let rejected: (i64, Vec<u8>) = db
+            .conn
+            .query_row(
+                "SELECT user_confirmed, embedding FROM faces WHERE id = 11",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rejected, (-1, old));
+        let count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
     }
 }

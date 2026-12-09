@@ -218,6 +218,7 @@ CREATE TABLE IF NOT EXISTS photos (
     thumbnail_path TEXT,               -- Path to cached thumbnail (relative)
     faces_processed BOOLEAN DEFAULT FALSE,
     face_attempts INTEGER NOT NULL DEFAULT 0, -- failed face-detection runs
+    face_rescan INTEGER NOT NULL DEFAULT 0,   -- 1 = faces found by an older detector; look again, keeping decisions
     metadata_extracted BOOLEAN DEFAULT FALSE,
     thumbnailed BOOLEAN DEFAULT FALSE,
     brightness REAL,                   -- Average luma in [0,1], cached from face pipeline

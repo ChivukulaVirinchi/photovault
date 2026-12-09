@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 42;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 43;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -215,6 +215,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
     if current_version < 42 {
         migrate_v41_to_v42(conn)?;
     }
+    if current_version < 43 {
+        migrate_v42_to_v43(conn)?;
+    }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);
     tracing::info!("Database at schema version {}", updated_version);
@@ -239,6 +242,31 @@ fn migrate_v41_to_v42(conn: &Connection) -> SqliteResult<()> {
     tx.execute("INSERT INTO schema_version (version) VALUES (42)", [])?;
     tx.commit()?;
     tracing::info!("Migrated database to schema version 42 (face quality)");
+    Ok(())
+}
+
+/// v43: look at every photo's faces again with the corrected face detector
+/// (it squashed photos square and placed faces half a step off). The next
+/// face run updates each face in place — its people, names and the user's
+/// decisions stay — and adds faces it missed before.
+fn migrate_v42_to_v43(conn: &Connection) -> SqliteResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    let has_table = tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos'")?
+        .exists([])?;
+    let exists = tx
+        .prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name = 'face_rescan'")?
+        .exists([])?;
+    if has_table && !exists {
+        tx.execute_batch(
+            "ALTER TABLE photos ADD COLUMN face_rescan INTEGER NOT NULL DEFAULT 0;
+             UPDATE photos SET face_rescan = 1
+              WHERE faces_processed = TRUE AND is_trashed = FALSE;",
+        )?;
+    }
+    tx.execute("INSERT INTO schema_version (version) VALUES (43)", [])?;
+    tx.commit()?;
+    tracing::info!("Migrated database to schema version 43 (face re-scan)");
     Ok(())
 }
 
