@@ -27,8 +27,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { commandErrorMessage } from "../lib/api";
   import { photos } from "../lib/api/photos";
-  import { memories, trash, type MemoryCard } from "../lib/api/all";
-  import MemoryStrip from "../lib/components/MemoryStrip.svelte";
+  import { trash } from "../lib/api/all";
   import { toasts } from "../lib/stores/toast.svelte";
   import { jobs } from "../lib/stores/jobs.svelte";
   import { libraryStore } from "../lib/stores/library.svelte";
@@ -571,7 +570,6 @@
   // Build label and photo rows for the virtualized timeline.
   type Row =
     | { kind: "spacer"; height: number }
-    | { kind: "memories"; height: number }
     | { kind: "label"; height: number; label: string; firstIso: string | null }
     | {
         kind: "photos";
@@ -602,15 +600,13 @@
     return photoRows * Math.max(1, rowH + GAP_PX[zoom]) + labelRows * LABEL_PX[zoom];
   }
 
-  /// Today's memories, shown above the newest photos.
-  let memoryCards = $state<MemoryCard[]>([]);
-  const memoriesHeight = $derived(memoryCards.length > 0 ? 224 : 0);
-  const topSpacerHeight = $derived(memoriesHeight + estimatedHeightForPhotoCount(windowStartIndex));
+  const topSpacerHeight = $derived(estimatedHeightForPhotoCount(windowStartIndex));
 
   const rows = $derived.by((): Row[] => {
     const out: Row[] = [];
-    if (windowStartIndex > 0) out.push({ kind: "spacer", height: topSpacerHeight });
-    else if (memoriesHeight > 0) out.push({ kind: "memories", height: memoriesHeight });
+    if (windowStartIndex > 0) {
+      out.push({ kind: "spacer", height: topSpacerHeight });
+    }
     const C = cols;
     const RH = rowH;
     const LH = LABEL_PX[zoom];
@@ -906,13 +902,6 @@
 
   onMount(() => {
     mounted = true;
-    memories.today().then((cards) => {
-      if (!mounted || cards.length === 0) return;
-      // Arriving above the photos: keep whatever is on screen where it was.
-      const scrolled = scrollEl && scrollEl.scrollTop > 0 && windowStartIndex === 0;
-      memoryCards = cards;
-      if (scrolled) void tick().then(() => scrollEl && (scrollEl.scrollTop += memoriesHeight));
-    }, () => {});
     const hasReturnAnchor = readTimelineReturnAnchor() != null;
     if (hasReturnAnchor) scrollRestored = true;
     const restored = hasReturnAnchor ? restoreTimelineReturnAnchor() : Promise.resolve(false);
@@ -1485,7 +1474,7 @@
     }
     const head = rows[0];
     if (!head) return "";
-    if (head.kind === "spacer" || head.kind === "memories") return "";
+    if (head.kind === "spacer") return "";
     return bucketLabel(head.firstIso, zoom);
   }
   // Per-year photo counts for the whole library, so year markers and the
@@ -1682,9 +1671,7 @@
           class:row-label={row.kind === "label"}
           style="transform: translateY({v.offsets[i]}px); height: {row.height}px;"
         >
-          {#if row.kind === "memories"}
-            <MemoryStrip bind:cards={memoryCards} />
-          {:else if row.kind === "label"}
+          {#if row.kind === "label"}
             <span class="day-label">{row.label}</span>
           {:else if row.kind === "photos"}
             {#if row.days}
