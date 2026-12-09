@@ -18,6 +18,9 @@ use tauri::Manager;
 use smriti_tauri_lib::commands::people::*;
 use smriti_tauri_lib::state::{AppState, OpenLibrary};
 
+type FaceRow = (i64, i64, i64, Option<i64>, i64, i64, Option<i64>);
+type PersonRow = (i64, i64, i64, Option<i64>, Option<i64>);
+
 /// Made-up people: how many faces each has. Faces of one person sit close
 /// together; different people are far apart.
 const PEOPLE: &[(&str, usize)] = &[
@@ -202,7 +205,7 @@ fn consistent(conn: &Connection, r: &mut Report, when: &str) {
              FROM face_clusters c",
         )
         .unwrap();
-    let rows: Vec<(i64, i64, i64, Option<i64>, i64, i64, Option<i64>)> = stmt
+    let rows: Vec<FaceRow> = stmt
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -691,7 +694,7 @@ fn people_flow() {
                 .map(|p| (p.a.id, p.b.id, p.keep_id))
         });
         if pair.is_none() {
-            let dump: Vec<(i64, i64, i64, Option<i64>, Option<i64>)> = {
+            let dump: Vec<PersonRow> = {
                 let mut q = conn.prepare("SELECT c.id, c.face_count, (SELECT COUNT(*) FROM person_gallery_embeddings g WHERE g.cluster_id = c.id), m.is_you, m.set_aside FROM face_clusters c LEFT JOIN person_marks m ON m.cluster_id = c.id").unwrap();
                 q.query_map([], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))

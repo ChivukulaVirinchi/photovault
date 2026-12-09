@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS faces (
     cluster_id INTEGER,                -- NULL = unassigned
     confidence REAL,                   -- Detection confidence
     sharpness REAL,                    -- Detail in the aligned crop; NULL = not measured yet
+    quality REAL,                      -- Raw embedding length: low = the model couldn't read the face; NULL = not measured yet
 
     -- Interactive feedback: 0=untouched, 1=user confirmed, -1=user rejected from a candidate
     user_confirmed INTEGER DEFAULT 0,

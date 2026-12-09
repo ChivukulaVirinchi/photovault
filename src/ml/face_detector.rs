@@ -191,21 +191,33 @@ impl FaceDetector {
         self.non_max_suppression(all_faces)
     }
 
-    /// Preprocess image for SCRFD: resize to 640x640, normalize, produce NCHW vec
+    /// How many photo pixels one input pixel covers. The photo keeps its
+    /// shape: it is scaled to fit the input and the rest is left black.
+    /// (Squashing it to a square stretched every face, which put the eye
+    /// and mouth points off and the aligned crops with them.)
+    fn input_scale(&self, orig_width: u32, orig_height: u32) -> f32 {
+        let (w, h) = self.input_size;
+        (orig_width as f32 / w as f32).max(orig_height as f32 / h as f32)
+    }
+
+    /// Preprocess image for SCRFD: fit into 640x640 (top-left, black
+    /// padding), normalize, produce NCHW vec
     fn preprocess(&self, image: &DynamicImage) -> Vec<f32> {
         let (target_w, target_h) = self.input_size;
+        let scale = self.input_scale(image.width(), image.height());
+        let fit_w = ((image.width() as f32 / scale).round() as u32).clamp(1, target_w);
+        let fit_h = ((image.height() as f32 / scale).round() as u32).clamp(1, target_h);
+        let rgb = image
+            .resize_exact(fit_w, fit_h, image::imageops::FilterType::Triangle)
+            .to_rgb8();
 
-        // Resize to target dimensions
-        let resized = image.resize_exact(target_w, target_h, image::imageops::FilterType::Triangle);
-
-        let rgb = resized.to_rgb8();
-
-        // Convert to NCHW float and normalize (mean=127.5, std=128)
-        let mut input = vec![0.0f32; (3 * target_h * target_w) as usize];
+        // Convert to NCHW float and normalize (mean=127.5, std=128); the
+        // padding is black, as the model was trained with.
         let hw = (target_h * target_w) as usize;
+        let mut input = vec![-127.5f32 / 128.0; 3 * hw];
 
-        for y in 0..target_h {
-            for x in 0..target_w {
+        for y in 0..fit_h {
+            for x in 0..fit_w {
                 let pixel = rgb.get_pixel(x, y);
                 let idx = (y * target_w + x) as usize;
                 input[idx] = (pixel[0] as f32 - 127.5) / 128.0; // R channel
@@ -346,8 +358,8 @@ impl FaceDetector {
         let stride_outputs = self.group_outputs(outputs);
 
         let (input_w, input_h) = self.input_size;
-        let scale_x = orig_width as f32 / input_w as f32;
-        let scale_y = orig_height as f32 / input_h as f32;
+        let scale_x = self.input_scale(orig_width, orig_height);
+        let scale_y = scale_x;
 
         for so in &stride_outputs {
             let stride = so.stride as f32;
@@ -373,9 +385,12 @@ impl FaceDetector {
                             continue;
                         }
 
-                        // Anchor center in input image coords
-                        let cx = (col as f32 + 0.5) * stride;
-                        let cy = (row as f32 + 0.5) * stride;
+                        // Anchor point in input image coords: SCRFD's
+                        // anchors sit on the cell's corner, not its middle.
+                        // (A half-cell offset put every eye and mouth point
+                        // up to 16 input pixels down and right.)
+                        let cx = col as f32 * stride;
+                        let cy = row as f32 * stride;
 
                         // Decode bounding box (distances from anchor center)
                         let bbox_base = idx * 4;

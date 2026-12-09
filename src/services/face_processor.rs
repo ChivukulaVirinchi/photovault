@@ -135,6 +135,8 @@ struct FaceInsert {
     bbox_normalized: (f32, f32, f32, f32),
     confidence: f32,
     sharpness: f32,
+    /// [`regroup::backfill_quality`]; None when the model doesn't measure it.
+    quality: Option<f32>,
     embedding: FaceEmbedding,
     aligned_face: image::RgbImage,
 }
@@ -191,6 +193,10 @@ impl FaceProcessor {
             Ok(n) => tracing::info!("Measured sharpness for {n} earlier faces"),
             Err(e) => tracing::warn!("Could not measure earlier faces: {e}"),
         }
+        let cfg = crate::config::AppConfig::load();
+        let embedder_path = model_dir.join(&cfg.face_embedder_model);
+        let measures_quality = regroup::measures_quality(&cfg.face_embedder_model);
+        Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
 
         let total = unprocessed.len();
         if total == 0 {
@@ -222,8 +228,6 @@ impl FaceProcessor {
         })?;
 
         let detector_path = model_dir.join("scrfd_10g_bnkps.onnx");
-        let cfg = crate::config::AppConfig::load();
-        let embedder_path = model_dir.join(&cfg.face_embedder_model);
         // Captured per-worker so the embedder can be built once per
         // thread. Cloned cheaply via Arc<String>.
         let gpu_bridge_url: Option<String> = if cfg.face_gpu_bridge_enabled {
@@ -640,17 +644,18 @@ impl FaceProcessor {
                             let mut borrow = e.borrow_mut();
                             borrow
                                 .as_mut()
-                                .map_or(Vec::new(), |emb| emb.embed_batch(&crops))
+                                .map_or(Vec::new(), |emb| emb.embed_batch_with_quality(&crops))
                         })
                     };
 
                     let mut face_inserts = Vec::new();
                     for (bi, &(fi, _aligned, sharpness)) in qualifying.iter().enumerate() {
-                        if let Some(embedding) = batch_embs.get(bi).and_then(|e: &Option<FaceEmbedding>| e.clone()) {
+                        if let Some((embedding, quality)) = batch_embs.get(bi).cloned().flatten() {
                             face_inserts.push(FaceInsert {
                                 bbox_normalized: detected[fi].bbox_normalized,
                                 confidence: detected[fi].confidence,
                                 sharpness,
+                                quality: quality.filter(|_| measures_quality),
                                 embedding,
                                 aligned_face: detected[fi].aligned_face.clone().unwrap_or_default(),
                             });
@@ -972,6 +977,40 @@ impl FaceProcessor {
     /// faces produce unreliable embeddings and create bridge edges in clustering.
     const MAX_FACE_YAW_DEG: f32 = 35.0;
 
+    /// Faces found before quality was stored get it from their saved crops,
+    /// once (a few minutes for thousands of faces, on two threads). Nothing
+    /// else about them changes.
+    fn backfill_quality(
+        conn: &rusqlite::Connection,
+        drive_path: &Path,
+        model: &Path,
+        measures: bool,
+    ) {
+        let pending = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM faces WHERE quality IS NULL)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if !measures || !pending || !model.exists() {
+            return;
+        }
+        let embedder = OnnxRuntime::init()
+            .map_err(|e| e.to_string())
+            .and_then(|rt| {
+                crate::ml::LocalEmbedder::new_with_threads(&rt, model, 2).map_err(|e| e.to_string())
+            });
+        match embedder
+            .map(|mut e| regroup::backfill_quality(conn, &Self::faces_dir(drive_path), &mut e))
+        {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!("Measured quality for {n} earlier faces"),
+            Ok(Err(e)) => tracing::warn!("Could not measure earlier faces' quality: {e}"),
+            Err(e) => tracing::warn!("Face model unavailable for measuring quality: {e}"),
+        }
+    }
+
     /// Laplacian-of-gaussian-style blur measure on a 112x112 aligned crop.
     /// Higher = sharper. Very blurry faces score near 0.
     pub(crate) fn laplacian_variance(img: &image::RgbImage) -> f32 {
@@ -1212,8 +1251,8 @@ fn flush_result_chunk(
                 INSERT INTO faces (
                     photo_id,
                     bbox_x, bbox_y, bbox_width, bbox_height,
-                    confidence, embedding, sharpness
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    confidence, embedding, sharpness, quality
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
                 rusqlite::params![
                     result.photo_id,
@@ -1224,6 +1263,7 @@ fn flush_result_chunk(
                     face.confidence,
                     face.embedding.to_bytes(),
                     face.sharpness,
+                    face.quality,
                 ],
             ) {
                 Ok(_) => {

@@ -8,12 +8,16 @@
 //! 1. Only faces the model can be trusted on build groups: sharp enough, and
 //!    big enough in the photo. Blurry, tiny faces look a little like everyone,
 //!    so letting them in chains different people together through them.
-//! 2. Those faces are grouped by average similarity: two groups join when
-//!    their faces are alike on average, not just one close pair. Each face only
-//!    compares itself with its nearest few dozen, so this scales to big
-//!    libraries.
-//! 3. Blurry and tiny faces then join a group only on a strong, clear match.
-//!    Otherwise they stay on their own, in "seen once".
+//! 2. Those faces are grouped by their average face: two groups join when
+//!    the average faces of the two are alike, not just a few close pairs, so
+//!    people can't be chained together through a handful of look-alike
+//!    faces. Each face only looks for partners among its nearest few dozen,
+//!    so this scales to big libraries.
+//! 3. A face still on its own then joins the person whose average face it
+//!    clearly matches: close to them, and clearly closer than to anyone else.
+//!    On a real library this separated a person's own faces from everyone
+//!    else's far better than comparing faces one to one. Otherwise it stays
+//!    on its own, in "seen once".
 //!
 //! People the user named, merged or kept out of memories, and faces they confirmed,
 //! stay where they are: they
@@ -32,12 +36,28 @@ use rusqlite::{params, Connection};
 pub const GOOD_SHARPNESS: f32 = 150.0;
 /// ... and at least this wide in the photo, in pixels.
 pub const GOOD_WIDTH_PX: f32 = 90.0;
+/// ... and read this well by the face model (its raw embedding length, see
+/// [`backfill_quality`]). On a real library, people's faces sat at 21-25 and
+/// a pile of failed faces (turned away, cut off, statues), all "alike" to
+/// the model, at 12-20.
+pub const GOOD_QUALITY: f32 = 20.0;
+/// Below this a face is too poorly read to join anyone.
+const MIN_QUALITY: f32 = 16.0;
+/// Faces the model can't read all point roughly one way, so they look alike
+/// to it whoever they are. A face this alike to the average of the poorly
+/// read ones is treated as one of them. On a real library this caught 440
+/// faces, none of them a named person's; readable faces sat near 0.05.
+const JUNK_ALIKE: f32 = 0.35;
+/// How many poorly read faces it takes to know that direction.
+const JUNK_MIN_FACES: usize = 10;
 /// How many nearest faces each face compares itself with.
 const NEIGHBOURS: usize = 40;
-/// A blurry face joins a group only this close to its three nearest members...
-const WEAK_JOIN: f32 = 0.65;
-/// ... and only this much closer than to any other group.
-const WEAK_MARGIN: f32 = 0.10;
+/// A lone face joins a person this alike to their average face...
+const PERSON_JOIN: f32 = 0.50;
+/// ... and only this much more alike than to the next person.
+const PERSON_MARGIN: f32 = 0.12;
+/// A group is a person to join once it has this many faces, or a name.
+const PERSON_MIN_FACES: usize = 5;
 
 /// Turn the Settings value (a distance, lower = stricter) into the average
 /// similarity two groups need to be one person.
@@ -52,6 +72,8 @@ struct Face {
     /// Named person or confirmed face: it stays where it is.
     fixed: bool,
     good: bool,
+    /// Read well enough to join a person at all.
+    usable: bool,
     v: Vec<f32>,
 }
 
@@ -66,8 +88,34 @@ struct Group {
     /// Clusters this group must not join: user-made "not the same person"
     /// marks, and people a member was taken out of.
     forbidden: HashSet<i64>,
-    /// Similarity sum and count of the known face pairs to other groups.
-    links: HashMap<usize, (f32, u32)>,
+    /// Sum of the members' faces; its direction is the group's average face.
+    sum: Vec<f32>,
+    /// Groups with a face among some member's nearest neighbours.
+    links: HashSet<usize>,
+}
+
+impl Group {
+    /// How alike the two groups' average faces are. On a real library, two
+    /// halves of one person scored 0.95 and more, and two different people
+    /// (a mother and daughter among them) at most 0.35. A single face
+    /// against its own person scored 0.73 typically, and against anyone
+    /// else at most 0.43.
+    fn alike(&self, other: &Group) -> f32 {
+        let n = (dot(&self.sum, &self.sum) * dot(&other.sum, &other.sum)).sqrt();
+        if n > 0.0 {
+            dot(&self.sum, &other.sum) / n
+        } else {
+            0.0
+        }
+    }
+
+    fn add(&mut self, face: &Face) {
+        if self.sum.is_empty() {
+            self.sum = face.v.clone();
+        } else {
+            self.sum.iter_mut().zip(&face.v).for_each(|(s, x)| *s += x);
+        }
+    }
 }
 
 impl Group {
@@ -133,7 +181,7 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
     let sql = format!(
         "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
                 f.bbox_width * MAX(COALESCE(p.width, 0), COALESCE(p.height, 0)),
-                {VOUCHED}
+                {VOUCHED}, f.quality
            FROM faces f
            JOIN photos p ON p.id = f.photo_id
            LEFT JOIN face_clusters c ON c.id = f.cluster_id
@@ -148,6 +196,8 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
         let sharpness: Option<f64> = r.get(5)?;
         let width: Option<f64> = r.get(6)?;
         let named: bool = r.get::<_, Option<bool>>(7)?.unwrap_or(false);
+        // Negative: the crop was missing, so it couldn't be measured.
+        let quality: Option<f64> = r.get::<_, Option<f64>>(8)?.filter(|q| *q >= 0.0);
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -156,11 +206,14 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
             bytes,
             sharpness,
             width,
+            quality,
         ))
     })?;
     let mut faces = Vec::new();
+    let mut junk: Vec<f32> = vec![0.0; 512];
+    let mut junk_faces = 0usize;
     for row in rows {
-        let (id, photo, cluster, fixed, bytes, sharpness, width) = row?;
+        let (id, photo, cluster, fixed, bytes, sharpness, width, quality) = row?;
         let Some(e) = crate::ml::FaceEmbedding::from_bytes(&bytes) else {
             continue;
         };
@@ -177,14 +230,28 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
         let sharp = sharpness
             .map(|s| s as f32 >= GOOD_SHARPNESS)
             .unwrap_or(false);
+        // Not measured yet: judged on sharpness and size alone, as before.
+        let read_well = quality.is_none_or(|q| q as f32 >= GOOD_QUALITY);
+        if quality.is_some_and(|q| (q as f32) < MIN_QUALITY) && v.len() == junk.len() {
+            junk.iter_mut().zip(&v).for_each(|(j, x)| *j += x);
+            junk_faces += 1;
+        }
         faces.push(Face {
             id,
             photo,
             cluster,
             fixed,
-            good: sharp && wide,
+            good: sharp && wide && read_well,
+            usable: quality.is_none_or(|q| q as f32 >= MIN_QUALITY),
             v,
         });
+    }
+    if junk_faces >= JUNK_MIN_FACES {
+        let junk = unit(junk);
+        for f in faces.iter_mut().filter(|f| dot(&f.v, &junk) >= JUNK_ALIKE) {
+            f.good = false;
+            f.usable = false;
+        }
     }
     Ok(faces)
 }
@@ -292,6 +359,7 @@ fn regroup_with(
         };
         let group = &mut groups[g];
         group.members.push(i);
+        group.add(f);
         group.photos.insert(f.photo);
         if let Some(c) = f.cluster {
             group.origins.insert(c);
@@ -311,25 +379,20 @@ fn regroup_with(
     let nodes: Vec<usize> = (0..faces.len()).filter(|&i| faces[i].good).collect();
     let floor = join - 0.15;
     let pairs = neighbour_pairs(&faces, &nodes, floor);
-    for (&(i, j), &s) in &pairs {
+    for &(i, j) in pairs.keys() {
         let (a, b) = (group_of[i], group_of[j]);
-        if a == b {
-            continue;
+        if a != b {
+            groups[a].links.insert(b);
+            groups[b].links.insert(a);
         }
-        let e = groups[a].links.entry(b).or_insert((0.0, 0));
-        e.0 += s;
-        e.1 += 1;
-        let e = groups[b].links.entry(a).or_insert((0.0, 0));
-        e.0 += s;
-        e.1 += 1;
     }
     let mut alive = vec![true; groups.len()];
     let mut heap = BinaryHeap::new();
     for (a, g) in groups.iter().enumerate() {
-        for (&b, &(sum, n)) in &g.links {
+        for &b in &g.links {
             if a < b {
                 heap.push(Candidate {
-                    sim: sum / n as f32,
+                    sim: g.alike(&groups[b]),
                     a,
                     b,
                 });
@@ -343,12 +406,8 @@ fn regroup_with(
         if !alive[a] || !alive[b] {
             continue;
         }
-        // Skip stale entries: the pair's average has changed since.
-        match groups[a].links.get(&b) {
-            Some(&(sum, n)) if (sum / n as f32 - sim).abs() < 1e-6 => {}
-            _ => continue,
-        }
-        if !groups[a].compatible(&groups[b]) {
+        // Skip stale entries: one side has grown since.
+        if (groups[a].alike(&groups[b]) - sim).abs() > 1e-6 || !groups[a].compatible(&groups[b]) {
             continue;
         }
         let other = std::mem::take(&mut groups[b]);
@@ -358,65 +417,56 @@ fn regroup_with(
         ga.photos.extend(other.photos);
         ga.origins.extend(other.origins);
         ga.forbidden.extend(other.forbidden);
+        ga.sum.iter_mut().zip(&other.sum).for_each(|(s, x)| *s += x);
         for &m in &other.members {
             group_of[m] = a;
         }
         ga.members.extend(other.members);
+        ga.links.extend(other.links);
+        ga.links.remove(&a);
         ga.links.remove(&b);
-        let mut touched = Vec::new();
-        for (o, (sum, n)) in other.links {
-            if o == a {
-                continue;
-            }
-            let e = groups[a].links.entry(o).or_insert((0.0, 0));
-            e.0 += sum;
-            e.1 += n;
-            touched.push((o, *e));
-        }
-        for (o, link) in touched {
+        let neighbours: Vec<usize> = ga.links.iter().copied().filter(|&o| alive[o]).collect();
+        for o in neighbours {
             groups[o].links.remove(&b);
-            groups[o].links.insert(a, link);
+            groups[o].links.insert(a);
             heap.push(Candidate {
-                sim: link.0 / link.1 as f32,
+                sim: groups[a].alike(&groups[o]),
                 a: a.min(o),
                 b: a.max(o),
             });
         }
     }
 
-    // Blurry and tiny faces join only on a strong, clear match.
-    let targets: Vec<usize> = (0..groups.len())
-        .filter(|&g| alive[g] && (groups[g].members.len() >= 3 || groups[g].anchor.is_some()))
+    // A face still on its own joins the person whose average face it
+    // clearly matches. The people are fixed first, so the order faces are
+    // looked at in doesn't matter.
+    let people: Vec<(usize, Vec<f32>)> = (0..groups.len())
+        .filter(|&g| {
+            alive[g] && (groups[g].members.len() >= PERSON_MIN_FACES || groups[g].anchor.is_some())
+        })
+        .map(|g| (g, unit(groups[g].sum.clone())))
         .collect();
     for i in 0..faces.len() {
-        let f = &faces[i];
         let own = group_of[i];
-        if f.fixed || f.good || groups[own].members.len() > 1 {
+        if faces[i].fixed || !faces[i].usable || groups[own].members.len() > 1 {
             continue;
         }
         let mut best: (f32, Option<usize>) = (f32::MIN, None);
         let mut second = f32::MIN;
-        for &g in &targets {
-            if g == own || !groups[g].compatible(&groups[own]) {
+        for (g, centre) in &people {
+            if *g == own || !groups[*g].compatible(&groups[own]) {
                 continue;
             }
-            let mut sims: Vec<f32> = groups[g]
-                .members
-                .iter()
-                .map(|&m| dot(&faces[m].v, &f.v))
-                .collect();
-            let k = sims.len().min(3);
-            sims.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
-            let score = sims[..k].iter().sum::<f32>() / k as f32;
+            let score = dot(centre, &faces[i].v);
             if score > best.0 {
                 second = best.0;
-                best = (score, Some(g));
+                best = (score, Some(*g));
             } else if score > second {
                 second = score;
             }
         }
         if let (s, Some(g)) = best {
-            if s >= WEAK_JOIN && s - second.max(0.0) >= WEAK_MARGIN {
+            if s >= PERSON_JOIN && s - second.max(0.0) >= PERSON_MARGIN {
                 let lone = std::mem::take(&mut groups[own]);
                 alive[own] = false;
                 let gg = &mut groups[g];
@@ -615,6 +665,70 @@ pub fn backfill_sharpness(
         done += 1;
     }
     tx.commit()?;
+    Ok(done)
+}
+
+/// Whether `model`'s embedding length is the quality scale the thresholds
+/// here were measured on (AdaFace).
+pub fn measures_quality(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("adaface")
+}
+
+/// Measure quality ([`GOOD_QUALITY`]) for faces found before it was stored,
+/// from their saved crops. Only the number is written: the faces, their
+/// embeddings and their people stay as they are. A face whose crop is
+/// missing is marked unmeasurable (-1), so it isn't looked for again.
+pub fn backfill_quality(
+    conn: &Connection,
+    faces_dir: &std::path::Path,
+    embedder: &mut crate::ml::LocalEmbedder,
+) -> rusqlite::Result<usize> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM faces WHERE quality IS NULL")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids
+    };
+    let mut done = 0;
+    for chunk in ids.chunks(32) {
+        let mut found = Vec::new();
+        let mut crops = Vec::new();
+        let mut missing = Vec::new();
+        for &id in chunk {
+            if let Ok(img) = image::open(faces_dir.join(format!("{id}.jpg"))) {
+                let rgb = img.to_rgb8();
+                let rgb = if rgb.dimensions() == (112, 112) {
+                    rgb
+                } else {
+                    image::imageops::resize(&rgb, 112, 112, image::imageops::FilterType::Triangle)
+                };
+                found.push(id);
+                crops.push(rgb);
+            } else {
+                missing.push(id);
+            }
+        }
+        let tx = conn.unchecked_transaction()?;
+        for id in missing {
+            tx.execute("UPDATE faces SET quality = -1 WHERE id = ?1", [id])?;
+        }
+        let measured = if crops.is_empty() {
+            Vec::new()
+        } else {
+            embedder.embed_batch_with_quality(&crops)
+        };
+        for (id, e) in found.iter().zip(measured) {
+            if let Some((_, q)) = e {
+                tx.execute(
+                    "UPDATE faces SET quality = ?1 WHERE id = ?2",
+                    params![q, id],
+                )?;
+                done += 1;
+            }
+        }
+        tx.commit()?;
+    }
     Ok(done)
 }
 

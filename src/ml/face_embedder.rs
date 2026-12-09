@@ -141,6 +141,27 @@ impl FaceEmbedder {
             .flatten()
     }
 
+    /// [`Self::embed_batch`] with each face's quality
+    /// ([`LocalEmbedder::embed_batch_with_quality`]) when it is known: the
+    /// remote bridge doesn't report it.
+    pub fn embed_batch_with_quality(
+        &mut self,
+        faces: &[RgbImage],
+    ) -> Vec<Option<(FaceEmbedding, Option<f32>)>> {
+        match self {
+            FaceEmbedder::Local(e) => e
+                .embed_batch_with_quality(faces)
+                .into_iter()
+                .map(|r| r.map(|(e, q)| (e, Some(q))))
+                .collect(),
+            FaceEmbedder::Remote { .. } => self
+                .embed_batch(faces)
+                .into_iter()
+                .map(|r| r.map(|e| (e, None)))
+                .collect(),
+        }
+    }
+
     /// Generate embeddings for a batch of aligned face images.
     /// Returns one Option per input; None only if both remote and
     /// local-fallback produced no embedding for that input.
@@ -218,6 +239,20 @@ impl LocalEmbedder {
     /// Generate embeddings for a batch of aligned face images.
     /// Returns one Option per input; None if that input was invalid.
     pub fn embed_batch(&mut self, faces: &[RgbImage]) -> Vec<Option<FaceEmbedding>> {
+        self.embed_batch_with_quality(faces)
+            .into_iter()
+            .map(|e| e.map(|(e, _)| e))
+            .collect()
+    }
+
+    /// [`Self::embed_batch`], with how much the model could make of each
+    /// face: the length of its raw embedding. A clear face comes out around
+    /// 20-27; a face turned away, half cut off or not a face at all comes
+    /// out short, and its direction says little about who it is.
+    pub fn embed_batch_with_quality(
+        &mut self,
+        faces: &[RgbImage],
+    ) -> Vec<Option<(FaceEmbedding, f32)>> {
         let n = faces.len();
         if n == 0 {
             return Vec::new();
@@ -249,7 +284,7 @@ impl LocalEmbedder {
         };
 
         // Each output row is 512 floats. L2-normalize each.
-        let mut embeddings: Vec<Option<FaceEmbedding>> = vec![None; n];
+        let mut embeddings: Vec<Option<(FaceEmbedding, f32)>> = vec![None; n];
         for (out_i, orig_i) in valid_indices.iter().enumerate() {
             let start = out_i * 512;
             let end = start + 512;
@@ -257,8 +292,9 @@ impl LocalEmbedder {
                 break;
             }
             let row = Array1::from_vec(raw_outputs[start..end].to_vec());
+            let quality = row.dot(&row).sqrt();
             let normalized = self.normalize(&row);
-            embeddings[*orig_i] = Some(FaceEmbedding::new(normalized));
+            embeddings[*orig_i] = Some((FaceEmbedding::new(normalized), quality));
         }
         embeddings
     }

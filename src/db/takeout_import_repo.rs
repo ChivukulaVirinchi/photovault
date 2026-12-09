@@ -69,7 +69,7 @@ impl<'a> TakeoutImportRepo<'a> {
     pub(crate) fn candidates_with_content_hash(
         &self,
         sizes: &std::collections::HashSet<i64>,
-    ) -> SqliteResult<Vec<(String, i64, Option<i64>, Option<String>)>> {
+    ) -> SqliteResult<Vec<HashCandidate>> {
         let sizes = serde_json::to_string(sizes)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let mut stmt = self.conn.prepare(
@@ -82,6 +82,10 @@ impl<'a> TakeoutImportRepo<'a> {
         rows.collect()
     }
 }
+
+/// A library photo that might be an imported file: path, size, modified
+/// time, content hash.
+pub(crate) type HashCandidate = (String, i64, Option<i64>, Option<String>);
 
 #[cfg(test)]
 mod tests {

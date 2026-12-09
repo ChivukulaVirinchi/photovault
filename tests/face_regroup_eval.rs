@@ -25,13 +25,14 @@ struct Face {
     embedding: Vec<u8>,
     confidence: Option<f64>,
     sharpness: Option<f64>,
+    quality: Option<f64>,
 }
 
 fn load(conn: &Connection) -> Vec<Face> {
     let mut stmt = conn
         .prepare(
             "SELECT f.id, f.photo_id, f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height,
-                    f.embedding, f.confidence, f.sharpness
+                    f.embedding, f.confidence, f.sharpness, f.quality
              FROM faces f JOIN photos p ON p.id = f.photo_id
              WHERE f.embedding IS NOT NULL AND f.user_confirmed >= 0
              ORDER BY p.date_taken, f.photo_id, f.id",
@@ -45,6 +46,7 @@ fn load(conn: &Connection) -> Vec<Face> {
             embedding: r.get(6)?,
             confidence: r.get(7)?,
             sharpness: r.get(8)?,
+            quality: r.get(9)?,
         })
     })
     .unwrap()
@@ -97,6 +99,15 @@ fn regroup_a_real_library() {
         conn.execute_batch("ALTER TABLE faces ADD COLUMN sharpness REAL")
             .unwrap();
     }
+    let has_quality = conn
+        .prepare("SELECT 1 FROM pragma_table_info('faces') WHERE name = 'quality'")
+        .unwrap()
+        .exists([])
+        .unwrap();
+    if !has_quality {
+        conn.execute_batch("ALTER TABLE faces ADD COLUMN quality REAL")
+            .unwrap();
+    }
     if let Ok(crops) = std::env::var("SMRITI_FACE_EVAL_CROPS") {
         let n = smriti::services::face_processor::regroup::backfill_sharpness(
             &conn,
@@ -111,6 +122,20 @@ fn regroup_a_real_library() {
         .filter_map(|f| FaceEmbedding::from_bytes(&f.embedding).map(|e| (f.id, e)))
         .collect();
     let photo_of: HashMap<i64, i64> = faces.iter().map(|f| (f.id, f.photo_id)).collect();
+    // The people the user named are the answer key: their faces should end
+    // up together, and nobody else's with them.
+    let named: HashMap<i64, String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.id, c.name FROM faces f JOIN face_clusters c ON c.id = f.cluster_id
+                 WHERE c.name IS NOT NULL",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
     eprintln!(
         "{} faces in {} photos",
         faces.len(),
@@ -132,8 +157,8 @@ fn regroup_a_real_library() {
             photos_in_batch.insert(f.photo_id);
             conn.execute(
                 "INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
-                    embedding, confidence, sharpness, user_confirmed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+                    embedding, confidence, sharpness, quality, user_confirmed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
                 params![
                     f.id,
                     f.photo_id,
@@ -143,7 +168,8 @@ fn regroup_a_real_library() {
                     f.bbox[3],
                     f.embedding,
                     f.confidence,
-                    f.sharpness
+                    f.sharpness,
+                    f.quality
                 ],
             )
             .unwrap();
@@ -213,6 +239,68 @@ fn regroup_a_real_library() {
             faces.len(),
             split_faces,
             strays,
+        );
+        // Against the answer key: for each named person, the share of their
+        // faces in their main group, and faces of other named people in it.
+        let group_of: HashMap<i64, i64> = groups
+            .iter()
+            .flat_map(|(g, ids)| ids.iter().map(move |f| (*f, *g)))
+            .collect();
+        let mut by_name: HashMap<&str, Vec<i64>> = HashMap::new();
+        for (f, n) in &named {
+            if embedding_of.contains_key(f) {
+                by_name.entry(n.as_str()).or_default().push(*f);
+            }
+        }
+        let mut names: Vec<&str> = by_name.keys().copied().collect();
+        names.sort_unstable();
+        let (mut together, mut total, mut intruders) = (0usize, 0usize, 0usize);
+        let mut per_person = Vec::new();
+        for n in names {
+            let faces_of = &by_name[n];
+            let mut counts: HashMap<i64, usize> = HashMap::new();
+            for f in faces_of {
+                if let Some(g) = group_of.get(f) {
+                    *counts.entry(*g).or_default() += 1;
+                }
+            }
+            let Some((&main, &kept)) = counts.iter().max_by_key(|(g, c)| (**c, -**g)) else {
+                continue;
+            };
+            let others = groups[&main]
+                .iter()
+                .filter(|f| named.get(f).is_some_and(|m| m != n))
+                .count();
+            together += kept;
+            total += faces_of.len();
+            intruders += others;
+            per_person.push(format!(
+                "{n} {kept}/{}{}",
+                faces_of.len(),
+                if others > 0 {
+                    format!(" +{others} wrong")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        // Mixed groups: members that sit far from their own group's centre.
+        let mixed = groups
+            .iter()
+            .filter(|(_, ids)| ids.len() >= 3)
+            .filter(|(g, ids)| {
+                let mean = ids
+                    .iter()
+                    .map(|f| embedding_of[f].cosine_similarity(&centres[g]))
+                    .sum::<f32>()
+                    / ids.len() as f32;
+                mean < 0.50
+            })
+            .count();
+        eprintln!(
+            "    named people: {together} of {total} faces in their main group ({:.1}%), {intruders} faces of another named person inside | mixed groups: {mixed}\n    {}",
+            100.0 * together as f32 / total.max(1) as f32,
+            per_person.join(" | ")
         );
         if let Some(dir) = &out_dir {
             let mut csv = String::from("face_id,group\n");

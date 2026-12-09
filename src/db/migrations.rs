@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 41;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 42;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -212,9 +212,33 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
         )?;
         tx.commit()?;
     }
+    if current_version < 42 {
+        migrate_v41_to_v42(conn)?;
+    }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);
     tracing::info!("Database at schema version {}", updated_version);
+    Ok(())
+}
+
+/// v42: keep how much the face model could make of each face (the length of
+/// its raw embedding). Failed faces (turned away, half cut off, statues)
+/// come out short and all alike, and grouping kept piling them into one
+/// "person". NULL for faces found before this; filled in from the saved crop.
+fn migrate_v41_to_v42(conn: &Connection) -> SqliteResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    let has_table = tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'")?
+        .exists([])?;
+    let exists = tx
+        .prepare("SELECT 1 FROM pragma_table_info('faces') WHERE name = 'quality'")?
+        .exists([])?;
+    if has_table && !exists {
+        tx.execute_batch("ALTER TABLE faces ADD COLUMN quality REAL;")?;
+    }
+    tx.execute("INSERT INTO schema_version (version) VALUES (42)", [])?;
+    tx.commit()?;
+    tracing::info!("Migrated database to schema version 42 (face quality)");
     Ok(())
 }
 

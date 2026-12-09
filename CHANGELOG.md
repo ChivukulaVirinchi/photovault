@@ -71,6 +71,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- People are grouped more completely and more cleanly. A group is now
+  judged by its average face, so one look-alike pair can no longer chain
+  two people together, and a face seen on its own joins the person it
+  clearly belongs to. Faces the face model can't read (turned away, cut
+  off, statues, posters) no longer pile up into a made-up "person": Smriti
+  measures how well each face was read, for earlier faces too, from their
+  saved crops, without changing anything else about them.
+- Faces are found where they really are: photos are no longer squashed
+  square before looking for faces, and face positions were off by half a
+  step. This makes faces found from now on line up better, so they match
+  their person more closely. Faces already found are left as they are.
 - An external drive that disconnects (unplugged, asleep, a loose cable) no
   longer closes Smriti. It pauses its work, says the drive disconnected, and
   carries on when the drive is back. Libraries on external drives no longer
