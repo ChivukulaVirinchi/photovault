@@ -199,6 +199,13 @@ impl FaceProcessor {
 
         let total = unprocessed.len();
         if total == 0 {
+            Self::realign(
+                &db.conn,
+                drive_path,
+                model_dir,
+                &embedder_path,
+                measures_quality,
+            );
             Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
             let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
             return Ok(FaceProcessingResult {
@@ -841,6 +848,13 @@ impl FaceProcessor {
         // ---- Stage 4: Clustering ----
         // After the photos, so faces looked at again in this run aren't
         // measured twice: only earlier faces still without quality are.
+        Self::realign(
+            &db.conn,
+            drive_path,
+            model_dir,
+            &embedder_path,
+            measures_quality,
+        );
         Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
         let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
 
@@ -983,6 +997,46 @@ impl FaceProcessor {
     /// Faces found before quality was stored get it from their saved crops,
     /// once (a few minutes for thousands of faces, on two threads). Nothing
     /// else about them changes.
+    /// Faces the re-scan didn't find again, found again in their own box
+    /// (see [`FaceProcessor::realign_faces`]).
+    fn realign(
+        conn: &rusqlite::Connection,
+        drive_path: &Path,
+        model_dir: &Path,
+        model: &Path,
+        measures: bool,
+    ) {
+        let pending = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM faces WHERE realign = 1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if !measures || !pending || !model.exists() {
+            return;
+        }
+        let embedder = OnnxRuntime::init()
+            .map_err(|e| e.to_string())
+            .and_then(|rt| {
+                crate::ml::LocalEmbedder::new_with_threads(&rt, model, 2).map_err(|e| e.to_string())
+            });
+        match embedder.map(|mut e| {
+            Self::realign_faces(
+                conn,
+                drive_path,
+                &Self::faces_dir(drive_path),
+                model_dir,
+                &mut e,
+            )
+        }) {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!("Read {n} earlier faces again"),
+            Ok(Err(e)) => tracing::warn!("Could not read earlier faces again: {e}"),
+            Err(e) => tracing::warn!("Face model unavailable for reading faces again: {e}"),
+        }
+    }
+
     fn backfill_quality(
         conn: &rusqlite::Connection,
         drive_path: &Path,
@@ -1424,6 +1478,15 @@ fn rescan_photo_faces<'a>(
         )?;
         updated.push((id, &face.aligned_face));
     }
+    // An old face the detector didn't find again keeps its old embedding,
+    // which doesn't compare with the new ones: find it again in its own box
+    // later (`realign_faces`), instead of letting it pull unlike faces
+    // together.
+    for (oi, (id, _, decision)) in old.iter().enumerate() {
+        if !old_used[oi] && *decision >= 0 {
+            tx.execute("UPDATE faces SET realign = 1 WHERE id = ?1", [id])?;
+        }
+    }
     let mut added = Vec::new();
     for (ni, face) in result.faces.iter().enumerate() {
         if new_used[ni] {
@@ -1580,7 +1643,11 @@ mod rescan_tests {
                  INSERT INTO face_clusters (id, name, face_count, photo_count) VALUES (7, 'Amma', 1, 1);",
             )
             .unwrap();
-        for (id, x, cluster, decision) in [(10, 0.1f32, Some(7i64), 1i64), (11, 0.6, None, -1)] {
+        for (id, x, cluster, decision) in [
+            (10, 0.1f32, Some(7i64), 1i64),
+            (11, 0.6, None, -1),
+            (12, 0.8, Some(7), 0),
+        ] {
             db.conn
                 .execute(
                     "INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
@@ -1615,6 +1682,16 @@ mod rescan_tests {
         tx.commit().unwrap();
         assert_eq!(updated.iter().map(|u| u.0).collect::<Vec<_>>(), vec![10]);
         assert_eq!(added.len(), 1);
+        // Not found again: flagged to be found in its own box later, not
+        // left with an embedding that doesn't compare with the new ones.
+        let realign = |id: i64| -> i64 {
+            db.conn
+                .query_row("SELECT realign FROM faces WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!((realign(10), realign(11), realign(12)), (0, 0, 1));
 
         let new = result.faces[0].embedding.to_bytes();
         let (cluster, decision, emb, quality): (Option<i64>, i64, Vec<u8>, Option<f64>) = db
@@ -1649,6 +1726,6 @@ mod rescan_tests {
             .conn
             .query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 4, "nothing taken away, one added");
     }
 }

@@ -263,6 +263,7 @@ CREATE TABLE IF NOT EXISTS faces (
 
     -- Interactive feedback: 0=untouched, 1=user confirmed, -1=user rejected from a candidate
     user_confirmed INTEGER DEFAULT 0,
+    realign INTEGER NOT NULL DEFAULT 0, -- 1 = the re-scan didn't find it again; its embedding is from the old alignment
 
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 

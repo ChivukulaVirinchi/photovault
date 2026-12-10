@@ -94,6 +94,11 @@ struct Face {
     cluster: Option<i64>,
     /// Named person or confirmed face: it stays where it is.
     fixed: bool,
+    /// The user said this face is this person.
+    confirmed: bool,
+    /// Let go by a mixed kept group (`loosen_mixed`): what was said about
+    /// that group isn't about this face.
+    loose: bool,
     good: bool,
     /// Read well enough to join a person at all.
     usable: bool,
@@ -241,6 +246,7 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
             r.get::<_, i64>(1)?,
             cluster,
             (confirmed == 1 || named) && cluster.is_some(),
+            confirmed,
             bytes,
             sharpness,
             width,
@@ -251,7 +257,7 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
     let mut junk: Vec<f32> = vec![0.0; 512];
     let mut junk_faces = 0usize;
     for row in rows {
-        let (id, photo, cluster, fixed, bytes, sharpness, width, quality) = row?;
+        let (id, photo, cluster, fixed, confirmed, bytes, sharpness, width, quality) = row?;
         let Some(e) = crate::ml::FaceEmbedding::from_bytes(&bytes) else {
             continue;
         };
@@ -279,6 +285,8 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
             photo,
             cluster,
             fixed,
+            confirmed: confirmed == 1,
+            loose: false,
             good: sharp && wide && read_well,
             usable: quality.is_none_or(|q| q as f32 >= MIN_QUALITY),
             v,
@@ -291,7 +299,86 @@ fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
             f.usable = false;
         }
     }
+    let plain = load_pairs(conn, PLAIN_KEPT)?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    let named = load_pairs(conn, NAMED)?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    loosen_mixed(&mut faces, &plain, &named);
     Ok(faces)
+}
+
+/// People the user named, and the user themselves.
+const NAMED: &str = "SELECT c.id, 0 FROM face_clusters c
+     WHERE TRIM(COALESCE(c.name, '')) != ''
+        OR EXISTS (SELECT 1 FROM person_marks pm WHERE pm.cluster_id = c.id AND pm.is_you = 1)";
+
+/// Kept groups the user hasn't named, marked or confirmed as anyone in
+/// particular. A merge can leave several people in one of these.
+const PLAIN_KEPT: &str = "SELECT c.id, 0 FROM face_clusters c
+     WHERE TRIM(COALESCE(c.name, '')) = '' AND COALESCE(c.is_user_named, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM memory_blocks mb
+                        WHERE mb.kind = 'person' AND mb.target_key = CAST(c.id AS TEXT))
+       AND NOT EXISTS (SELECT 1 FROM person_marks pm
+                        WHERE pm.cluster_id = c.id
+                          AND (pm.is_you = 1 OR pm.set_aside = 1 OR pm.birthday IS NOT NULL))";
+
+/// Two faces this alike are taken for one person: one person's faces sit
+/// well above it, unrelated people near zero.
+const MIXED_LINK: f32 = 0.45;
+
+/// An unnamed kept group can hold faces of people it isn't: faces that
+/// drifted in before they could be read properly, or came along with a
+/// merge. Two kinds are free to find their own person again: a face like
+/// none of its group-mates, and a face that plainly is someone the user
+/// named (their naming says more than keeping a group they never named).
+/// Faces that look like each other stay together, so a person the user
+/// merged from two looks stays merged. Faces the user confirmed never
+/// move, nor does anyone in a named group: there the user has said who
+/// it is.
+fn loosen_mixed(faces: &mut [Face], plain: &HashSet<i64>, named: &HashSet<i64>) {
+    let mut by_cluster: HashMap<i64, Vec<usize>> = HashMap::new();
+    let mut examples: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        match f.cluster {
+            Some(c) if f.fixed && f.usable && plain.contains(&c) => {
+                by_cluster.entry(c).or_default().push(i)
+            }
+            Some(c) if f.fixed && f.good && named.contains(&c) => {
+                examples.entry(c).or_default().push(i)
+            }
+            _ => {}
+        }
+    }
+    let someone_named = |f: &Face| {
+        examples.values().filter(|ex| ex.len() >= 3).any(|ex| {
+            let mut near: Vec<f32> = ex.iter().map(|&j| dot(&f.v, &faces[j].v)).collect();
+            near.select_nth_unstable_by(2, |a, b| b.total_cmp(a));
+            near[..3].iter().sum::<f32>() / 3.0 >= EXAMPLE_JOIN_ALONE
+        })
+    };
+    let mut loose = Vec::new();
+    for members in by_cluster.values().filter(|m| m.len() >= 2) {
+        for &i in members {
+            let f = &faces[i];
+            if f.confirmed {
+                continue;
+            }
+            let alone = !members
+                .iter()
+                .any(|&j| j != i && dot(&f.v, &faces[j].v) >= MIXED_LINK);
+            if alone || someone_named(f) {
+                loose.push(i);
+            }
+        }
+    }
+    for i in loose {
+        faces[i].fixed = false;
+        faces[i].loose = true;
+    }
 }
 
 fn load_pairs(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
@@ -394,16 +481,11 @@ fn regroup_with(
     {
         negatives.entry(face).or_default().insert(cluster);
     }
-    let named: HashSet<i64> = load_pairs(
-        conn,
-        "SELECT c.id, 0 FROM face_clusters c
-          WHERE TRIM(COALESCE(c.name, '')) != ''
-             OR EXISTS (SELECT 1 FROM person_marks pm WHERE pm.cluster_id = c.id AND pm.is_you = 1)",
-    )
-    .map_err(err)?
-    .into_iter()
-    .map(|(c, _)| c)
-    .collect();
+    let named: HashSet<i64> = load_pairs(conn, NAMED)
+        .map_err(err)?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
 
     // One group per face to start; fixed faces of one person start together.
     let mut groups: Vec<Group> = Vec::with_capacity(faces.len());
@@ -427,7 +509,7 @@ fn regroup_with(
         group.members.push(i);
         group.add(f);
         group.photos.insert(f.photo);
-        if let Some(c) = f.cluster {
+        if let Some(c) = f.cluster.filter(|_| !f.loose) {
             group.origins.insert(c);
             if let Some(no) = forbid.get(&c) {
                 group.forbidden.extend(no);
@@ -729,6 +811,7 @@ fn join_by_examples(
         let person = &groups[p];
         let forbidden = faces[m]
             .cluster
+            .filter(|_| !faces[m].loose)
             .is_some_and(|c| person.forbidden.contains(&c))
             || person.photos.contains(&photo)
             || negatives
@@ -752,7 +835,7 @@ fn join_by_examples(
         let person = &mut groups[p];
         person.members.push(m);
         person.photos.insert(photo);
-        if let Some(c) = faces[m].cluster {
+        if let Some(c) = faces[m].cluster.filter(|_| !faces[m].loose) {
             person.origins.insert(c);
         }
         person
@@ -1271,6 +1354,54 @@ mod tests {
         // Run again, it keeps the merge.
         regroup(&conn, 0.45).unwrap();
         assert_eq!(cluster_of(&conn, 20), Some(a));
+    }
+
+    #[test]
+    fn a_kept_unnamed_person_lets_go_of_a_face_unlike_all_the_rest() {
+        let conn = db();
+        two_people(&conn);
+        regroup(&conn, 0.45).unwrap();
+        let a = cluster_of(&conn, 10).unwrap();
+        let b = cluster_of(&conn, 20).unwrap();
+        // One of B's faces ends up inside A, who is kept (merged before).
+        conn.execute("UPDATE faces SET cluster_id = ?1 WHERE id = 23", [a])
+            .unwrap();
+        conn.execute("UPDATE face_clusters SET user_kept = 1 WHERE id = ?1", [a])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 23), Some(b), "it goes back to B");
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 10 + k), Some(a), "A stays whole");
+        }
+
+        // A's faces in a kept group of someone else go to A once A is named,
+        // even with several of them there to look like each other.
+        conn.execute(
+            "INSERT INTO face_clusters (id, user_kept) VALUES (70, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE faces SET cluster_id = 70 WHERE id IN (13, 14, 15, 24, 25)",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE face_clusters SET name = 'Asha' WHERE id = ?1", [a])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        for id in [13, 14, 15] {
+            assert_eq!(cluster_of(&conn, id), Some(a), "face {id} is Asha's");
+        }
+        conn.execute("UPDATE face_clusters SET name = NULL WHERE id = ?1", [a])
+            .unwrap();
+
+        // Once the user names A, what's in A is theirs to say.
+        conn.execute("UPDATE faces SET cluster_id = ?1 WHERE id = 23", [a])
+            .unwrap();
+        conn.execute("UPDATE face_clusters SET name = 'Asha' WHERE id = ?1", [a])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 23), Some(a));
     }
 
     #[test]

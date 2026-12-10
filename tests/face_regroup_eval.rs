@@ -459,3 +459,43 @@ fn regroup_as_is() {
     FaceProcessor::run_clustering(&repo, 0.50).unwrap();
     eprintln!("regrouped as is in {:.1}s", started.elapsed().as_secs_f32());
 }
+
+/// Find faces marked `realign` again on a copy of a library, then regroup.
+/// `SMRITI_FACE_EVAL_DRIVE` is the library's drive (photos are read from
+/// it); crops go to `SMRITI_FACE_EVAL_CROPS`, never the library's own.
+#[test]
+#[ignore]
+fn realign_as_is() {
+    let (Ok(path), Ok(drive), Ok(crops)) = (
+        std::env::var("SMRITI_FACE_EVAL_DB"),
+        std::env::var("SMRITI_FACE_EVAL_DRIVE"),
+        std::env::var("SMRITI_FACE_EVAL_CROPS"),
+    ) else {
+        eprintln!("SMRITI_FACE_EVAL_DB, _DRIVE and _CROPS must be set");
+        return;
+    };
+    let conn = Connection::open(&path).unwrap();
+    smriti::db::migrations::run_migrations(&conn).unwrap();
+    let models = smriti::bootstrap::model_dir();
+    let cfg = smriti::config::AppConfig::load();
+    let rt = smriti::ml::OnnxRuntime::init().unwrap();
+    let mut embedder =
+        smriti::ml::LocalEmbedder::new_with_threads(&rt, models.join(&cfg.face_embedder_model), 2)
+            .unwrap();
+    let started = std::time::Instant::now();
+    let n = FaceProcessor::realign_faces(
+        &conn,
+        std::path::Path::new(&drive),
+        std::path::Path::new(&crops),
+        &models,
+        &mut embedder,
+    )
+    .unwrap();
+    eprintln!(
+        "read {n} faces again in {:.1}s",
+        started.elapsed().as_secs_f32()
+    );
+    let started = std::time::Instant::now();
+    FaceProcessor::run_clustering(&FaceRepo::new(&conn), 0.50).unwrap();
+    eprintln!("regrouped in {:.1}s", started.elapsed().as_secs_f32());
+}

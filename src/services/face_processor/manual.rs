@@ -23,6 +23,14 @@ use crate::ml::{EmbedderConfig, FaceDetector, FaceEmbedder, FaceEmbedding, OnnxR
 /// library-wide threshold: the user has already said a face is there.
 const MANUAL_MIN_SCORE: f32 = 0.15;
 
+/// A face to find again: (photo, its path, orientation, is a video, face,
+/// box).
+type Pending = (i64, String, i32, bool, i64, (f32, f32, f32, f32));
+
+/// Overlap at which a face found again is the same face as one the
+/// re-scan added beside it.
+const SAME_FACE_AGAIN: f32 = 0.5;
+
 /// How far the region searched reaches past the drawn box, as a share of
 /// its size on each side. Detectors need some context around a face.
 const CONTEXT: f32 = 0.5;
@@ -256,6 +264,147 @@ impl FaceProcessor {
             }
         }
         Ok(saved)
+    }
+
+    /// Faces the re-scan didn't find again (`faces.realign`) still carry an
+    /// embedding from the old alignment, which doesn't compare with
+    /// today's: unlike faces read that way look alike and gather into one
+    /// "person". Find each again in its own box, as a hand-drawn face is,
+    /// and read it the way every other face is read. Where the re-scan
+    /// already added the same face anew, the old one (with whatever the
+    /// user decided about it) stays and the new copy goes. A face that
+    /// can't be found again is kept but counted as unreadable. Returns how
+    /// many were read again.
+    pub fn realign_faces(
+        conn: &Connection,
+        drive_path: &Path,
+        faces_dir: &Path,
+        model_dir: &Path,
+        embedder: &mut crate::ml::LocalEmbedder,
+    ) -> rusqlite::Result<usize> {
+        let pending: Vec<Pending> = {
+            let mut stmt = conn.prepare(
+                "SELECT p.id, p.file_path, COALESCE(p.orientation, 1), p.media_type = 'video',
+                        f.id, f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height
+                   FROM faces f JOIN photos p ON p.id = f.photo_id
+                  WHERE f.realign = 1
+                  ORDER BY p.id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                    r.get(4)?,
+                    (r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?),
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let Ok((_runtime, mut detector)) = load_detector(model_dir) else {
+            return Ok(0);
+        };
+        let dir = faces_dir;
+        let mut done = 0;
+        let mut i = 0;
+        while i < pending.len() {
+            let photo = pending[i].0;
+            let end = i + pending[i..].iter().take_while(|p| p.0 == photo).count();
+            let group = &pending[i..end];
+            i = end;
+            let (_, relative, orientation, video, _, _) = &group[0];
+            // Decoded and read before the write lock is taken.
+            let image = (!*video)
+                .then(|| crate::services::path_util::safe_join_relative(drive_path, relative).ok())
+                .flatten()
+                .and_then(|path| crate::services::image_io::open_image(&path).ok())
+                .map(|img| crate::services::image_utils::apply_exif_orientation(img, *orientation));
+            let found: Vec<(i64, Option<Located>)> = group
+                .iter()
+                .map(|(_, _, _, _, id, bbox)| {
+                    (
+                        *id,
+                        image
+                            .as_ref()
+                            .and_then(|img| locate(img, *bbox, &mut detector)),
+                    )
+                })
+                .collect();
+            let crops: Vec<image::RgbImage> = found
+                .iter()
+                .filter_map(|(_, l)| l.as_ref().map(|l| l.aligned.clone()))
+                .collect();
+            let mut read = embedder.embed_batch_with_quality(&crops).into_iter();
+
+            let tx = conn.unchecked_transaction()?;
+            let mut copies = Vec::new();
+            for (id, located) in &found {
+                let measured = located.as_ref().and_then(|_| read.next().flatten());
+                let (Some(l), Some((embedding, quality))) = (located, measured) else {
+                    // Not found again: keep it, but don't let it vouch for anyone.
+                    tx.execute(
+                        "UPDATE faces SET realign = 0, quality = 0 WHERE id = ?1",
+                        [id],
+                    )?;
+                    continue;
+                };
+                let sharpness = FaceProcessor::laplacian_variance(&l.aligned);
+                tx.execute(
+                    "UPDATE faces SET realign = 0, embedding = ?2, confidence = ?3,
+                            sharpness = ?4, quality = ?5,
+                            bbox_x = ?6, bbox_y = ?7, bbox_width = ?8, bbox_height = ?9
+                      WHERE id = ?1",
+                    params![
+                        id,
+                        embedding.to_bytes(),
+                        l.confidence,
+                        sharpness,
+                        quality,
+                        l.bbox.0,
+                        l.bbox.1,
+                        l.bbox.2,
+                        l.bbox.3
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE person_gallery_embeddings SET embedding = ?2 WHERE face_id = ?1",
+                    params![id, embedding.to_bytes()],
+                )?;
+                // The same face, added anew by the re-scan and not decided on.
+                let others: Vec<(i64, (f32, f32, f32, f32))> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, bbox_x, bbox_y, bbox_width, bbox_height FROM faces
+                          WHERE photo_id = ?1 AND id > ?2 AND realign = 0
+                            AND COALESCE(user_confirmed, 0) = 0",
+                    )?;
+                    let rows = stmt.query_map(params![photo, id], |r| {
+                        Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                    })?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                copies.extend(
+                    others
+                        .into_iter()
+                        .filter(|(_, b)| iou(*b, l.bbox) >= SAME_FACE_AGAIN)
+                        .map(|(other, _)| other),
+                );
+                if Self::save_face_crop(&l.aligned, &dir.join(format!("{id}.jpg"))).is_err() {
+                    tracing::debug!("Could not save the crop of face {id}");
+                }
+                done += 1;
+            }
+            tx.commit()?;
+            let repo = crate::db::face_repo::FaceRepo::new(conn);
+            for copy in copies {
+                repo.delete_face(copy)?;
+                let _ = std::fs::remove_file(dir.join(format!("{copy}.jpg")));
+            }
+        }
+        Ok(done)
     }
 
     /// Whether a saved face crop is smaller than today's 112 px.

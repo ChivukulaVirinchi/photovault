@@ -75,6 +75,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+
+- Faces the corrected re-scan didn't find again kept a reading from the old
+  face alignment, in which different people look alike; they gathered into
+  one "person" holding dozens of people. Each is now found again in its own
+  box and read like every other face; where the re-scan had added the same
+  face a second time, the copy goes and the original (with your decisions)
+  stays.
+- An unnamed person you kept lets go of faces that look like none of the
+  others, and of faces that plainly are someone you named, so a group that
+  gathered several people sorts itself out. People you named, faces you
+  confirmed, and people you merged from different looks stay as they are.
+- "Keep, unnamed" and other answers no longer wait minutes after a scan:
+  face quality is measured before the database is locked.
 - People: someone front and centre in five or more photos is one of your
   people, even if all from one trip; the rest are split into "Seen a few
   times" and "Seen once". A face that isn't a person (a statue, a print on
