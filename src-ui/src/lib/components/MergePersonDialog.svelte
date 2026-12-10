@@ -51,7 +51,7 @@
     busy = true;
     try {
       const { person: merged, undo } = await people.merge(source.id, target.id);
-      toasts.undoable(`Joined with ${targetLabel}.`, async () => { await people.unmerge(undo); });
+      toasts.undoable(`Joined with ${targetLabel}. You can separate them later from More.`, async () => { await people.unmerge(undo); });
       if (!mounted) return;
       onsuccess?.(merged);
       onclose();

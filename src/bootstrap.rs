@@ -89,6 +89,16 @@ pub fn assistant_installed() -> bool {
 /// Probe only on an explicit setup surface, never on the startup path.
 /// Older releases have only the combined archive; disclose its real size.
 pub async fn asset_download_source(feature: AssetFeature) -> Result<(String, u64), String> {
+    // A pack on disk (SMRITI_ASSET_PACK_PATH) is what setup installs, so
+    // quote its size rather than asking the internet.
+    if let Ok(local) = std::env::var("SMRITI_ASSET_PACK_PATH")
+        .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_PATH"))
+    {
+        let size = std::fs::metadata(&local)
+            .map(|m| m.len())
+            .map_err(|e| format!("Failed to read SMRITI_ASSET_PACK_PATH {local}: {e}"))?;
+        return Ok((local, size));
+    }
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(20))

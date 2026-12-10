@@ -2,7 +2,7 @@
 
 use rusqlite::{params, OptionalExtension, Result as SqliteResult};
 
-use super::{FaceClusterRecord, FaceRepo, MergeReceipt};
+use super::{FaceClusterRecord, FaceRepo, MergeReceipt, PastMerge};
 
 impl<'a> FaceRepo<'a> {
     /// Name a cluster (set the person's name)
@@ -244,25 +244,92 @@ impl<'a> FaceRepo<'a> {
         let target = FaceRepo::new(&tx)
             .get_cluster(target_id)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        tx.commit()?;
-        Ok(Some((
-            MergeReceipt {
-                source_id,
+        let receipt = MergeReceipt {
+            source_id,
+            target_id,
+            source_name,
+            source_user_named,
+            face_ids,
+            target_took_name,
+            source_user_kept,
+            target_user_kept,
+            source_marks,
+            target_marks,
+            merged_marks,
+            source_inferences,
+            added_inference_ids,
+        };
+        // Kept, so the two can be separated again long after the toast.
+        // Merges into the source now live in the target.
+        tx.execute(
+            "UPDATE person_merges SET target_id = ?1 WHERE target_id = ?2",
+            params![target_id, source_id],
+        )?;
+        tx.execute(
+            "INSERT INTO person_merges (target_id, source_id, receipt) VALUES (?1, ?2, ?3)",
+            params![
                 target_id,
-                source_name,
-                source_user_named,
-                face_ids,
-                target_took_name,
-                source_user_kept,
-                target_user_kept,
-                source_marks,
-                target_marks,
-                merged_marks,
-                source_inferences,
-                added_inference_ids,
-            },
-            target,
-        )))
+                source_id,
+                serde_json::to_string(&receipt)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some((receipt, target)))
+    }
+
+    /// Merges into this person that can still be undone, newest first.
+    pub fn merges_into(&self, person: i64) -> SqliteResult<Vec<PastMerge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.receipt, m.created_at,
+                    (SELECT COUNT(*) FROM faces f WHERE f.cluster_id = m.target_id
+                        AND f.id IN (SELECT value FROM json_each(m.receipt, '$.face_ids')))
+             FROM person_merges m WHERE m.target_id = ?1
+             ORDER BY m.id DESC LIMIT 10",
+        )?;
+        let rows = stmt.query_map([person], |r| {
+            let receipt: String = r.get(1)?;
+            Ok((r.get(0)?, receipt, r.get(2)?, r.get(3)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, receipt, created_at, faces_left): (i64, String, i64, i64) = row?;
+            let Ok(receipt) = serde_json::from_str::<MergeReceipt>(&receipt) else {
+                continue;
+            };
+            if faces_left > 0 {
+                out.push(PastMerge {
+                    id,
+                    source_name: receipt.source_name,
+                    faces: faces_left,
+                    created_at,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Undo a merge kept in [`Self::merges_into`], however long ago: the
+    /// faces that came in and are still there go back out.
+    pub fn separate_merge(&self, merge_id: i64) -> SqliteResult<i64> {
+        let (target_id, receipt): (i64, String) = self.conn.query_row(
+            "SELECT target_id, receipt FROM person_merges WHERE id = ?1",
+            [merge_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut receipt: MergeReceipt = serde_json::from_str(&receipt).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        if receipt.target_id != target_id {
+            // The person they joined has since joined someone else, by hand:
+            // that one stays as it is.
+            receipt.target_id = target_id;
+            receipt.target_took_name = false;
+            receipt.target_user_kept = true;
+            receipt.added_inference_ids.clear();
+        }
+        self.unmerge_clusters(&receipt)?;
+        Ok(receipt.source_id)
     }
 
     /// Remember that person `old` is now `new`, and point anything that
@@ -302,12 +369,15 @@ impl<'a> FaceRepo<'a> {
             params![receipt.source_id],
         )?;
         {
+            // Faces the user has moved elsewhere since stay where they are.
             let mut stmt =
                 tx.prepare("UPDATE faces SET cluster_id = ?1 WHERE id = ?2 AND cluster_id = ?3")?;
+            let mut moved = 0;
             for face_id in &receipt.face_ids {
-                if stmt.execute(params![receipt.source_id, face_id, receipt.target_id])? == 0 {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
+                moved += stmt.execute(params![receipt.source_id, face_id, receipt.target_id])?;
+            }
+            if moved == 0 && !receipt.face_ids.is_empty() {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
             }
         }
         if receipt.target_took_name {
@@ -352,6 +422,10 @@ impl<'a> FaceRepo<'a> {
         tx.execute(
             "INSERT OR IGNORE INTO cluster_cannot_merge (cluster_a_id, cluster_b_id) VALUES (?1, ?2)",
             params![a, b],
+        )?;
+        tx.execute(
+            "DELETE FROM person_merges WHERE source_id = ?1",
+            params![receipt.source_id],
         )?;
         for cluster_id in [receipt.source_id, receipt.target_id] {
             Self::refresh_cluster_stats_tx(&tx, cluster_id)?;

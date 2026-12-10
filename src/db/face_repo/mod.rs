@@ -64,6 +64,16 @@ pub struct PhotoFace {
 }
 
 /// Face database repository
+/// A merge that can still be undone.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PastMerge {
+    pub id: i64,
+    pub source_name: Option<String>,
+    /// Faces that came in with the merge and are still there.
+    pub faces: i64,
+    pub created_at: i64,
+}
+
 /// What a merge changed, so it can be undone.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MergeReceipt {

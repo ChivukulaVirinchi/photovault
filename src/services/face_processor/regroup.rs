@@ -823,10 +823,15 @@ fn write_groups(
                 "UPDATE OR IGNORE face_negatives SET not_cluster_id = ?2 WHERE not_cluster_id = ?1",
                 params![old, new],
             )?;
+            tx.execute(
+                "UPDATE person_merges SET target_id = ?2 WHERE target_id = ?1",
+                params![old, new],
+            )?;
         }
         for sql in [
             "DELETE FROM cluster_cannot_merge WHERE cluster_a_id = ?1 OR cluster_b_id = ?1",
             "DELETE FROM face_negatives WHERE not_cluster_id = ?1",
+            "DELETE FROM person_merges WHERE target_id = ?1",
             "DELETE FROM face_review_queue WHERE candidate_cluster_id = ?1",
             "DELETE FROM photo_inferred_identities WHERE cluster_id = ?1",
             "DELETE FROM person_gallery_embeddings WHERE cluster_id = ?1",

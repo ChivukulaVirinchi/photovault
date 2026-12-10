@@ -9,7 +9,7 @@ use rusqlite::{Connection, Result as SqliteResult};
 /// `run_migrations` refuses to open a DB whose `schema_version` is
 /// higher than this — that would mean a newer build wrote it, and
 /// blindly reading would expose missing tables / columns to old code.
-pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 43;
+pub const MAX_KNOWN_SCHEMA_VERSION: i32 = 44;
 
 /// Get the current schema version
 pub fn get_schema_version(conn: &Connection) -> SqliteResult<i32> {
@@ -218,6 +218,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), Box<dyn std::error::Error
     if current_version < 43 {
         migrate_v42_to_v43(conn)?;
     }
+    if current_version < 44 {
+        migrate_v43_to_v44(conn)?;
+    }
     ensure_performance_indexes(conn)?;
     let updated_version = get_schema_version(conn).unwrap_or(current_version);
     tracing::info!("Database at schema version {}", updated_version);
@@ -267,6 +270,26 @@ fn migrate_v42_to_v43(conn: &Connection) -> SqliteResult<()> {
     tx.execute("INSERT INTO schema_version (version) VALUES (43)", [])?;
     tx.commit()?;
     tracing::info!("Migrated database to schema version 43 (face re-scan)");
+    Ok(())
+}
+
+/// v44: keep each merge the user makes, so the two can be separated again
+/// long after the Undo button has gone.
+fn migrate_v43_to_v44(conn: &Connection) -> SqliteResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS person_merges (
+             id         INTEGER PRIMARY KEY,
+             target_id  INTEGER NOT NULL,
+             source_id  INTEGER NOT NULL,
+             receipt    TEXT NOT NULL,
+             created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+         );
+         CREATE INDEX IF NOT EXISTS idx_person_merges_target ON person_merges(target_id);",
+    )?;
+    tx.execute("INSERT INTO schema_version (version) VALUES (44)", [])?;
+    tx.commit()?;
+    tracing::info!("Migrated database to schema version 44 (merges kept)");
     Ok(())
 }
 

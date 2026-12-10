@@ -4,7 +4,7 @@
   import { ignoreShortcut } from "../lib/keys";
   import { onMount, tick, untrack } from "svelte";
   import { commandErrorMessage } from "../lib/api";
-  import { people, trash, type FaceDetailDto } from "../lib/api/all";
+  import { people, trash, type FaceDetailDto, type PastMerge } from "../lib/api/all";
   import { toasts } from "../lib/stores/toast.svelte";
   import { offerFaceUndo } from "../lib/faceUndo";
   import { libraryStore } from "../lib/stores/library.svelte";
@@ -39,6 +39,7 @@
   let error = $state<string | null>(null);
   let showAddDialog = $state(false);
   let showMergeDialog = $state(false);
+  let pastMerges = $state<PastMerge[]>([]);
   let hiddenFromMemories = $state(false);
   let showReassignDialog = $state<number | null>(null);
   let showKSimilarDialog = $state(false);
@@ -305,6 +306,9 @@
       hasMore = photoPage.has_more;
       unconfirmedFaces = facePage.items;
       browseContext.set(`person:${personId}`, firstIds);
+      void people.merges(personId).then((m) => {
+        if (mounted && seq === loadSeq) pastMerges = m;
+      }).catch(() => {});
       void people.memoriesHidden(personId).then((hidden) => {
         if (mounted && seq === loadSeq) hiddenFromMemories = hidden;
       }).catch(() => {});
@@ -394,6 +398,26 @@
       hiddenFromMemories = now;
       toasts.info(now ? "Got it. They won't appear in Memories" : "They'll appear in Memories again");
     } catch (e) { if (mounted && personId === id) error = commandErrorMessage(e); }
+    finally { if (mounted) actionBusy = false; }
+  }
+
+  function mergeLabel(m: PastMerge): string {
+    const when = new Date(m.created_at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+    const who = m.source_name ?? `${m.faces} ${m.faces === 1 ? "face" : "faces"}`;
+    return `Separate ${who} again (joined ${when})`;
+  }
+
+  /// Undo a merge made any time ago: the other person comes back.
+  async function separate(m: PastMerge) {
+    if (actionBusy) return;
+    actionBusy = true;
+    try {
+      await people.separate(m.id);
+      if (!mounted) return;
+      pastMerges = pastMerges.filter((x) => x.id !== m.id);
+      toasts.success(m.source_name ? `${m.source_name} is on their own again` : "Separated again");
+      await load(true);
+    } catch (e) { if (mounted) error = commandErrorMessage(e); }
     finally { if (mounted) actionBusy = false; }
   }
 
@@ -502,6 +526,9 @@
             <summary class="ghost" aria-label="More">More</summary>
             <div class="menu" role="menu" onclickcapture={() => (moreOpen = false)}>
               <button role="menuitem" onclick={() => (showMergeDialog = true)} disabled={actionBusy}>Merge with someone…</button>
+              {#each pastMerges as m (m.id)}
+                <button role="menuitem" onclick={() => separate(m)} disabled={actionBusy}>{mergeLabel(m)}</button>
+              {/each}
               <button role="menuitem" onclick={toggleMemories} disabled={actionBusy}>
                 {hiddenFromMemories ? "Show in memories" : "Hide from memories"}
               </button>

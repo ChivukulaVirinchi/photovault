@@ -439,3 +439,58 @@ fn unmerge_preserves_a_later_name_and_restores_inferred_links() {
         .unwrap();
     assert_eq!(inferred, 10);
 }
+
+#[test]
+fn a_merge_can_be_separated_long_after_the_undo_button_is_gone() {
+    let (_dir, db) = common::make_library();
+    cluster(&db, 1, Some("Asha"));
+    cluster(&db, 2, Some("Ravi"));
+    cluster(&db, 3, None);
+    let asha = insert_face(&db, 1, Some(1));
+    let ravi = insert_face(&db, 2, Some(2));
+    let ravi_later_moved = insert_face(&db, 3, Some(2));
+    let other = insert_face(&db, 4, Some(3));
+    let repo = FaceRepo::new(&db.conn);
+
+    // Ravi joins Asha by mistake; much later Asha is merged into 3 too,
+    // and one of Ravi's faces is moved by hand to someone else.
+    repo.merge_clusters(2, 1).unwrap().unwrap();
+    repo.merge_clusters(1, 3).unwrap().unwrap();
+    db.conn
+        .execute("INSERT INTO face_clusters (id) VALUES (99)", [])
+        .unwrap();
+    db.conn
+        .execute(
+            "UPDATE faces SET cluster_id = 99 WHERE id = ?1",
+            [ravi_later_moved],
+        )
+        .unwrap();
+
+    let merges = repo.merges_into(3).unwrap();
+    assert_eq!(merges.len(), 2);
+    let ravi_merge = merges
+        .iter()
+        .find(|m| m.source_name.as_deref() == Some("Ravi"))
+        .unwrap();
+    assert_eq!(ravi_merge.faces, 1, "only the face still there counts");
+
+    assert_eq!(repo.separate_merge(ravi_merge.id).unwrap(), 2);
+    assert_eq!(cluster_of(&db, ravi), Some(2));
+    assert_eq!(cluster_of(&db, ravi_later_moved), Some(99));
+    assert_eq!(cluster_of(&db, asha), Some(3));
+    assert_eq!(cluster_of(&db, other), Some(3));
+    let kept: bool = db
+        .conn
+        .query_row(
+            "SELECT user_kept FROM face_clusters WHERE id = 3",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(kept, "the later merge by hand stays");
+    assert_eq!(repo.merges_into(3).unwrap().len(), 1);
+    assert!(
+        repo.merge_clusters(2, 3).unwrap().is_none(),
+        "never merged again"
+    );
+}

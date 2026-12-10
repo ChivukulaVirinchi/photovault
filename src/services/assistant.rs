@@ -304,13 +304,36 @@ impl AssistantService {
             if normalized.is_empty() {
                 continue;
             }
-            let mut found = Vec::new();
-            for person in &all {
-                let name = normalize_lookup(&person.name);
-                if name == normalized || name.contains(&normalized) || normalized.contains(&name) {
-                    found.push(person.clone());
-                }
-            }
+            // Someone named exactly that is who's meant. Otherwise match on
+            // whole words, so "Amma" never finds "Mamma", but "Ravi" finds
+            // "Ravi Kumar" and "my amma" finds "Amma".
+            let words = |text: &str| -> Vec<String> {
+                text.to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let query_words = words(query);
+            let exact: Vec<_> = all
+                .iter()
+                .filter(|p| normalize_lookup(&p.name) == normalized)
+                .cloned()
+                .collect();
+            let found: Vec<_> = if !exact.is_empty() {
+                exact
+            } else {
+                all.iter()
+                    .filter(|p| {
+                        let name_words = words(&p.name);
+                        !name_words.is_empty()
+                            && (query_words.iter().all(|q| name_words.contains(q))
+                                || name_words.iter().all(|n| query_words.contains(n)))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let mut found = found;
             if found.is_empty() {
                 missing.push(query.clone());
             } else {
@@ -1366,5 +1389,30 @@ mod tests {
             request_intent("make a Goa album"),
             AssistantIntent::CreateAlbum
         );
+    }
+
+    #[test]
+    fn a_name_inside_another_name_is_not_that_person() {
+        let conn = conn();
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id, name, photo_count) VALUES
+               (1, 'Amma', 5), (2, 'Mamma', 5), (3, 'Ravi Kumar', 5), (4, 'Nanna', 5);",
+        )
+        .unwrap();
+        let ids = |q: &str| -> Vec<i64> {
+            let mut v: Vec<i64> = AssistantService::resolve_people_queries(&conn, &[q.to_string()])
+                .unwrap()
+                .matches
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ids("Amma"), vec![1]);
+        assert_eq!(ids("mamma"), vec![2]);
+        assert_eq!(ids("Ravi"), vec![3]);
+        assert_eq!(ids("my amma"), vec![1]);
+        assert_eq!(ids("Amm"), Vec::<i64>::new());
     }
 }

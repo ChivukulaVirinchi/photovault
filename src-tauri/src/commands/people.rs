@@ -1314,6 +1314,65 @@ pub async fn people_unmerge<R: tauri::Runtime>(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PeopleMergesArgs {
+    pub id: i64,
+}
+
+/// Merges into this person that can still be undone, newest first.
+#[tauri::command]
+pub async fn people_merges(
+    state: State<'_, AppState>,
+    args: PeopleMergesArgs,
+) -> CommandResult<Vec<smriti::db::face_repo::PastMerge>> {
+    let library = state.library.read().await;
+    let lib = library.as_ref().ok_or(CommandError::LibraryClosed)?;
+    let db = lib.db.lock().await;
+    let id = resolve_person(&db.conn, args.id)?;
+    Ok(FaceRepo::new(&db.conn).merges_into(id)?)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PeopleSeparateArgs {
+    pub merge_id: i64,
+}
+
+/// Separate a merge kept by [`people_merges`], however long ago it was:
+/// the person comes back, and the two are never merged again.
+#[tauri::command]
+pub async fn people_separate<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: PeopleSeparateArgs,
+) -> CommandResult<i64> {
+    let merge_id = args.merge_id;
+    let result = (async move {
+        let library = state.library.read().await;
+        let lib = library.as_ref().ok_or(CommandError::LibraryClosed)?;
+        let db = lib.db.lock().await;
+        FaceRepo::new(&db.conn)
+            .separate_merge(merge_id)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => CommandError::Conflict {
+                    reason: "those faces have all moved since".into(),
+                },
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    CommandError::Conflict {
+                        reason: "that person can't be brought back any more".into(),
+                    }
+                }
+                e => e.into(),
+            })
+    })
+    .await;
+    if result.is_ok() {
+        regroup_soon(&app);
+    }
+    result
+}
+
+#[derive(Debug, Deserialize)]
 pub struct FaceIgnoreArgs {
     pub face_id: i64,
 }
@@ -2247,6 +2306,7 @@ pub async fn people_reset_all(state: State<'_, AppState>) -> CommandResult<Peopl
         tx.execute("DELETE FROM photo_inferred_identities", [])?;
         tx.execute("DELETE FROM person_gallery_embeddings", [])?;
         tx.execute("DELETE FROM cluster_cannot_merge", [])?;
+        tx.execute("DELETE FROM person_merges", [])?;
         tx.execute("DELETE FROM face_review_queue", [])?;
         let photos_reflagged = tx.execute("UPDATE photos SET faces_processed = FALSE", [])? as u64;
         tx.commit()?;
@@ -2292,6 +2352,7 @@ pub async fn people_reset_clusters(state: State<'_, AppState>) -> CommandResult<
     tx.execute("DELETE FROM photo_inferred_identities", [])?;
     tx.execute("DELETE FROM person_gallery_embeddings", [])?;
     tx.execute("DELETE FROM cluster_cannot_merge", [])?;
+    tx.execute("DELETE FROM person_merges", [])?;
     tx.execute("DELETE FROM face_review_queue", [])?;
     tx.commit()?;
     Ok(PeopleResetResult {

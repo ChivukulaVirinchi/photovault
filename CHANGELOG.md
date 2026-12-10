@@ -75,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- People you merge can be separated again at any time, not only while
+  the Undo button is showing: the person's More menu lists each merge.
+- The Assistant no longer mixes up people whose names sit inside each
+  other ("Amma" and "Mamma"); the on-device Assistant can be set up from
+  a local pack.
 - Smriti learns from the people you name and the faces you correct. A
   face joins someone when it looks like any of their faces, not only
   their average one, so each face you confirm or move brings along the

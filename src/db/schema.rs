@@ -361,6 +361,16 @@ CREATE TABLE IF NOT EXISTS face_review_queue (
     UNIQUE(face_id, candidate_cluster_id)
 );
 
+-- People put together by hand, kept so they can be separated again later.
+CREATE TABLE IF NOT EXISTS person_merges (
+    id         INTEGER PRIMARY KEY,
+    target_id  INTEGER NOT NULL,
+    source_id  INTEGER NOT NULL,
+    receipt    TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_person_merges_target ON person_merges(target_id);
+
 CREATE TABLE IF NOT EXISTS face_negatives (
     face_id        INTEGER NOT NULL,
     not_cluster_id INTEGER NOT NULL,

@@ -39,6 +39,16 @@ export type PeopleQuestionDto =
   | { kind: "know"; person: PersonDto; faces: string[]; days: number }
   | { kind: "same_name"; person: PersonDto; others: PersonDto[]; faces: string[] };
 
+/** A merge that can still be undone. */
+export interface PastMerge {
+  id: number;
+  source_name: string | null;
+  /** Faces that came in with it and are still there. */
+  faces: number;
+  /** Unix seconds. */
+  created_at: number;
+}
+
 /** What `people.unmerge` needs to undo a merge. */
 export interface MergeUndo {
   library_session_id: number;
@@ -67,6 +77,10 @@ export const people = {
     })),
   /// Undo a merge; the two are then never merged again.
   unmerge: (undo: MergeUndo) => changesPeople(call<null>("people_unmerge", undo)),
+  /// Merges into this person that can still be undone, newest first.
+  merges: (id: number) => call<PastMerge[]>("people_merges", { id }),
+  /// Undo one of `merges`, however long ago; returns the person brought back.
+  separate: (mergeId: number) => changesPeople(call<number>("people_separate", { merge_id: mergeId })),
   /// Delete a cluster — "not a real person." Its faces are never regrouped.
   delete: (id: number) => changesPeople(call<null>("people_delete", { id })),
   /// Set someone aside (not someone the user keeps up with), or bring

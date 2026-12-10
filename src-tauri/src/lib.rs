@@ -97,6 +97,8 @@ pub fn run() {
             commands::people::people_rename,
             commands::people::people_merge,
             commands::people::people_unmerge,
+            commands::people::people_merges,
+            commands::people::people_separate,
             commands::people::people_face_ignore,
             commands::people::people_face_skip,
             commands::people::people_face_undo,
