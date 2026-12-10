@@ -355,9 +355,19 @@ fn regroup_with(
     // or correct someone meanwhile. Writing groups worked out from before
     // that would undo it, or point faces at a person merged away.
     let before = input_revision(conn).map_err(err)?;
-    let rejected = load_rejected(conn).map_err(err)?;
-    let (faces, apart): (Vec<Face>, Vec<Face>) = load_faces(conn)
+    let all = load_faces(conn).map_err(err)?;
+    // A rejected face that looks like someone the user keeps (a whole
+    // mixed group removed as "not a person" can hold a few of them) says
+    // nothing about faces like it.
+    let rejected: Vec<Vec<f32>> = load_rejected(conn)
         .map_err(err)?
+        .into_iter()
+        .filter(|r| {
+            !all.iter()
+                .any(|f| f.fixed && dot(&f.v, r) >= NOT_A_PERSON_ALIKE)
+        })
+        .collect();
+    let (faces, apart): (Vec<Face>, Vec<Face>) = all
         .into_iter()
         .partition(|f| f.fixed || !rejected.iter().any(|r| dot(&f.v, r) >= NOT_A_PERSON_ALIKE));
     let apart: Vec<(i64, i64)> = apart
@@ -990,15 +1000,17 @@ pub fn backfill_quality(
                 missing.push(id);
             }
         }
-        let tx = conn.unchecked_transaction()?;
-        for id in missing {
-            tx.execute("UPDATE faces SET quality = -1 WHERE id = ?1", [id])?;
-        }
+        // Measured before taking the write lock: holding it through the
+        // model kept the user's own changes waiting for minutes.
         let measured = if crops.is_empty() {
             Vec::new()
         } else {
             embedder.embed_batch_with_quality(&crops)
         };
+        let tx = conn.unchecked_transaction()?;
+        for id in missing {
+            tx.execute("UPDATE faces SET quality = -1 WHERE id = ?1", [id])?;
+        }
         for (id, e) in found.iter().zip(measured) {
             if let Some((_, q)) = e {
                 tx.execute(
@@ -1399,6 +1411,24 @@ mod tests {
         // Everyone else stays.
         assert!(cluster_of(&conn, 10).is_some());
         assert!(cluster_of(&conn, 20).is_some());
+        // Removing a face that looks like someone the user keeps doesn't
+        // take their look-alikes away.
+        conn.execute(
+            "INSERT INTO face_clusters (id, name, is_user_named) VALUES (90, 'Asha', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE faces SET cluster_id = 90 WHERE id = 32", [])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert!(
+            cluster_of(&conn, 31).is_some(),
+            "looks like Asha, whom the user keeps"
+        );
+        conn.execute("UPDATE faces SET cluster_id = NULL WHERE id = 32", [])
+            .unwrap();
+        conn.execute("DELETE FROM face_clusters WHERE id = 90", [])
+            .unwrap();
         // A blurry one teaches nothing: a smudge resembles every blur.
         conn.execute("UPDATE faces SET quality = 12 WHERE id = 30", [])
             .unwrap();
