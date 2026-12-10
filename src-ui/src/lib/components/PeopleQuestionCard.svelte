@@ -170,7 +170,13 @@
           </div>
         {:else}
           <h3>Do you know them?</h3>
-          <p>They're front and centre in your photos on {q.days} different days.</p>
+          <p>
+            {#if q.days >= 3}
+              They're front and centre in your photos on {q.days} different days.
+            {:else}
+              They're front and centre in {q.photos} of your photos.
+            {/if}
+          </p>
           {#if naming}
             <form class="actions" onsubmit={(e) => { e.preventDefault(); void saveName(q); }}>
               <!-- svelte-ignore a11y_autofocus -->

@@ -38,6 +38,24 @@
       .sort((a, b) => Number(!!b.is_you) - Number(!!a.is_you)),
   );
   const others = $derived(clusters.filter((c) => !c.set_aside && !yours.includes(c)));
+  // Someone in a few photos (a relative at one wedding) isn't "seen once".
+  const othersFew = $derived(
+    others.filter((c) => c.photo_count >= 2).sort((a, b) => b.photo_count - a.photo_count),
+  );
+  const othersOnce = $derived(others.filter((c) => c.photo_count < 2));
+
+  /// "Not a person": a statue, a face on a T-shirt or a poster. Faces that
+  /// look like it then stay out of People too.
+  async function notAPerson(c: PersonDto, e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!confirm("Not a person? (a statue, a print, a poster)\n\nThe photo stays. This face, and faces that look like it, are left out of People.")) return;
+    try {
+      await people.delete(c.id);
+    } catch (err) {
+      toasts.error(commandErrorMessage(err));
+    }
+  }
   const setAside = $derived(clusters.filter((c) => c.set_aside));
   let showOthers = $state(false);
   let showSetAside = $state(false);
@@ -480,26 +498,36 @@
             </h3>
           </button>
           <p class="singletons-hint">
-            Faces seen once, or only in the background. Open one to name them{yours.length > 0 ? " or join them to someone above" : ""}.
+            People in only a few photos, or only in the background. Open one to name them{yours.length > 0 ? " or join them to someone above" : ""}; × removes a face that isn't a person.
           </p>
         </header>
         {#if showOthers || yours.length === 0}
-          <div class="singletons-grid">
-            {#each others as c (c.id)}
-              <a class="singleton-card" href="#/person?id={c.id}">
-                <div class="singleton-frame">
-                  {#if c.representative_thumbnail_path}
-                    <img src={thumbUrl(libraryStore.driveRoot, c.representative_thumbnail_path) ?? ""} alt="" />
-                  {:else}
-                    <span class="placeholder small">·</span>
-                  {/if}
-                </div>
-                {#if c.name}
-                  <span class="singleton-name">{c.name}</span>
-                {/if}
-              </a>
-            {/each}
-          </div>
+          {#each [{ label: "Seen a few times", list: othersFew }, { label: "Seen once", list: othersOnce }] as part (part.label)}
+            {#if part.list.length > 0}
+              <h4 class="singletons-sub">{part.label} <span class="mono">{part.list.length.toLocaleString()}</span></h4>
+              <div class="singletons-grid">
+                {#each part.list as c (c.id)}
+                  <div class="singleton-wrap">
+                    <a class="singleton-card" href="#/person?id={c.id}">
+                      <div class="singleton-frame">
+                        {#if c.representative_thumbnail_path}
+                          <img src={thumbUrl(libraryStore.driveRoot, c.representative_thumbnail_path) ?? ""} alt="" />
+                        {:else}
+                          <span class="placeholder small">·</span>
+                        {/if}
+                      </div>
+                      {#if c.name}
+                        <span class="singleton-name">{c.name}</span>
+                      {:else if c.photo_count >= 2}
+                        <span class="singleton-name mono">{c.photo_count} photos</span>
+                      {/if}
+                    </a>
+                    <button class="not-person" title="Not a person: a statue, a print, a poster" aria-label="Not a person" onclick={(e) => notAPerson(c, e)}>×</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          {/each}
         {/if}
       </section>
     {/if}
@@ -781,6 +809,34 @@
     transition: opacity var(--t-fast) var(--ease);
   }
   .singleton-card:hover { opacity: 1; }
+  .singletons-sub {
+    font-size: var(--t-xs);
+    font-weight: 500;
+    color: var(--ink-muted);
+    margin: var(--s-4) 0 var(--s-2);
+  }
+  .singletons-sub .mono { color: var(--ink-faint, var(--ink-muted)); margin-left: 4px; }
+  .singleton-wrap { position: relative; }
+  .not-person {
+    position: absolute;
+    top: -4px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--bg-paper);
+    color: var(--ink-muted);
+    font-size: 14px;
+    line-height: 1;
+    padding: 0;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--t-fast) var(--ease);
+  }
+  .singleton-wrap:hover .not-person,
+  .not-person:focus-visible { opacity: 1; }
+  .not-person:hover { color: var(--danger, #b3261e); border-color: currentColor; }
   .singleton-frame {
     aspect-ratio: 1;
     min-width: 0;

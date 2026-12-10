@@ -48,6 +48,11 @@ const MIN_QUALITY: f32 = 16.0;
 /// read ones is treated as one of them. On a real library this caught 440
 /// faces, none of them a named person's; readable faces sat near 0.05.
 const JUNK_ALIKE: f32 = 0.35;
+/// A face this alike to a clear one the user said isn't a person (a statue,
+/// a face printed on a T-shirt, a poster) is left out of People too. On a
+/// real library, 0.55 and above found the same statues and the same
+/// strangers the user had removed, and no one they keep.
+const NOT_A_PERSON_ALIKE: f32 = 0.55;
 /// How many poorly read faces it takes to know that direction.
 const JUNK_MIN_FACES: usize = 10;
 /// How many nearest faces each face compares itself with.
@@ -195,6 +200,21 @@ const VOUCHED: &str = "(COALESCE(c.is_user_named, 0) = 1 OR c.name IS NOT NULL
                   OR EXISTS (SELECT 1 FROM faces cf
                               WHERE cf.cluster_id = c.id AND cf.user_confirmed = 1))";
 
+/// Clear faces the user said aren't a person, or aren't a face, as unit
+/// vectors. Blurry ones are left out: a smudge resembles every blur.
+fn load_rejected(conn: &Connection) -> rusqlite::Result<Vec<Vec<f32>>> {
+    let mut stmt =
+        conn.prepare("SELECT embedding FROM faces WHERE user_confirmed = -1 AND quality >= ?1")?;
+    let rows = stmt.query_map([GOOD_QUALITY], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut out = Vec::new();
+    for bytes in rows {
+        if let Some(e) = crate::ml::FaceEmbedding::from_bytes(&bytes?) {
+            out.push(unit(e.vector.to_vec()));
+        }
+    }
+    Ok(out)
+}
+
 fn load_faces(conn: &Connection) -> rusqlite::Result<Vec<Face>> {
     let sql = format!(
         "SELECT f.id, f.photo_id, f.cluster_id, f.user_confirmed, f.embedding, f.sharpness,
@@ -335,8 +355,16 @@ fn regroup_with(
     // or correct someone meanwhile. Writing groups worked out from before
     // that would undo it, or point faces at a person merged away.
     let before = input_revision(conn).map_err(err)?;
-    let faces = load_faces(conn).map_err(err)?;
-    if faces.is_empty() {
+    let rejected = load_rejected(conn).map_err(err)?;
+    let (faces, apart): (Vec<Face>, Vec<Face>) = load_faces(conn)
+        .map_err(err)?
+        .into_iter()
+        .partition(|f| f.fixed || !rejected.iter().any(|r| dot(&f.v, r) >= NOT_A_PERSON_ALIKE));
+    let apart: Vec<(i64, i64)> = apart
+        .iter()
+        .filter_map(|f| Some((f.id, f.cluster?)))
+        .collect();
+    if faces.is_empty() && apart.is_empty() {
         return Ok(0);
     }
 
@@ -356,6 +384,16 @@ fn regroup_with(
     {
         negatives.entry(face).or_default().insert(cluster);
     }
+    let named: HashSet<i64> = load_pairs(
+        conn,
+        "SELECT c.id, 0 FROM face_clusters c
+          WHERE TRIM(COALESCE(c.name, '')) != ''
+             OR EXISTS (SELECT 1 FROM person_marks pm WHERE pm.cluster_id = c.id AND pm.is_you = 1)",
+    )
+    .map_err(err)?
+    .into_iter()
+    .map(|(c, _)| c)
+    .collect();
 
     // One group per face to start; fixed faces of one person start together.
     let mut groups: Vec<Group> = Vec::with_capacity(faces.len());
@@ -457,7 +495,14 @@ fn regroup_with(
 
     // Faces and groups that resemble some faces of a named person — not
     // necessarily their average face — join them.
-    join_by_examples(&faces, &negatives, &mut groups, &mut group_of, &mut alive);
+    join_by_examples(
+        &faces,
+        &negatives,
+        &named,
+        &mut groups,
+        &mut group_of,
+        &mut alive,
+    );
 
     // A face still on its own joins the person whose average face it
     // clearly matches. The people are fixed first, so the order faces are
@@ -502,7 +547,7 @@ fn regroup_with(
     }
 
     meanwhile(conn);
-    match write_groups(conn, &faces, &groups, &alive, before) {
+    match write_groups(conn, &faces, &apart, &groups, &alive, before) {
         Ok(Some(n)) => Ok(n),
         Ok(None) => Err(CHANGED_WHILE_GROUPING.to_string()),
         Err(e) => Err(err(e)),
@@ -534,6 +579,7 @@ fn closest_examples(v: &[f32], examples: &[&[f32]]) -> f32 {
 fn join_by_examples(
     faces: &[Face],
     negatives: &HashMap<i64, HashSet<i64>>,
+    named: &HashSet<i64>,
     groups: &mut [Group],
     group_of: &mut [usize],
     alive: &mut [bool],
@@ -564,19 +610,30 @@ fn join_by_examples(
         // With one person there is no one to tell them apart from.
         return;
     }
+    let is_named = |g: usize| groups[g].anchor.is_some_and(|c| named.contains(&c));
+    // The best of `scores` (score, person), and how close the next one is.
+    // Someone named wins unless another *named* person comes close: an
+    // unnamed group the user once kept together is often that same person
+    // in another look, and shouldn't leave the face with no one.
+    let pick = |scores: Vec<(f32, usize)>| -> (f32, f32, usize) {
+        let Some(&(top, p)) = scores.iter().max_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return (f32::MIN, f32::MIN, usize::MAX);
+        };
+        let rival = |&&(_, q): &&(f32, usize)| q != p && (!is_named(p) || is_named(q));
+        let second = scores
+            .iter()
+            .filter(rival)
+            .map(|s| s.0)
+            .fold(f32::MIN, f32::max);
+        (top, second, p)
+    };
     let score = |v: &[f32]| -> (f32, f32, usize) {
-        let mut best: (f32, usize) = (f32::MIN, usize::MAX);
-        let mut second = f32::MIN;
-        for (p, examples) in &people {
-            let s = closest_examples(v, examples);
-            if s > best.0 {
-                second = best.0;
-                best = (s, *p);
-            } else if s > second {
-                second = s;
-            }
-        }
-        (best.0, second, best.1)
+        pick(
+            people
+                .iter()
+                .map(|(p, e)| (closest_examples(v, e), *p))
+                .collect(),
+        )
     };
     let mut joins: Vec<(f32, usize, usize)> = Vec::new();
     // Faces leaving a group that stays: (face, person).
@@ -594,23 +651,21 @@ fn join_by_examples(
         if readable.is_empty() {
             continue;
         }
-        let mut best: (f32, usize) = (f32::MIN, usize::MAX);
-        let mut second = f32::MIN;
-        for (p, examples) in &people {
-            let score = readable
+        let (top, second, p) = pick(
+            people
                 .iter()
-                .map(|&m| closest_examples(&faces[m].v, examples))
-                .sum::<f32>()
-                / readable.len() as f32;
-            if score > best.0 {
-                second = best.0;
-                best = (score, *p);
-            } else if score > second {
-                second = score;
-            }
-        }
-        if best.0 >= EXAMPLE_JOIN && best.0 - second.max(0.0) >= EXAMPLE_MARGIN {
-            joins.push((best.0, g, best.1));
+                .map(|(p, examples)| {
+                    let score = readable
+                        .iter()
+                        .map(|&m| closest_examples(&faces[m].v, examples))
+                        .sum::<f32>()
+                        / readable.len() as f32;
+                    (score, *p)
+                })
+                .collect(),
+        );
+        if top >= EXAMPLE_JOIN && top - second.max(0.0) >= EXAMPLE_MARGIN {
+            joins.push((top, g, p));
         } else if groups[g].members.len() > 1 {
             for &m in &readable {
                 let (s, second, p) = score(&faces[m].v);
@@ -704,6 +759,7 @@ fn join_by_examples(
 fn write_groups(
     conn: &Connection,
     faces: &[Face],
+    apart: &[(i64, i64)],
     groups: &[Group],
     alive: &[bool],
     before: (i64, i64),
@@ -754,6 +810,14 @@ fn write_groups(
 
     let mut moved_to: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
     let mut affected = std::collections::BTreeSet::new();
+    // Like something the user said isn't a person: out of People.
+    for &(id, old) in apart {
+        tx.execute(
+            "UPDATE faces SET cluster_id = NULL WHERE id = ?1 AND cluster_id = ?2",
+            params![id, old],
+        )?;
+        affected.insert(old);
+    }
     let mut multi = 0usize;
     for &g in &order {
         let id = match target[g] {
@@ -1312,6 +1376,34 @@ mod tests {
         for k in 0..6 {
             assert_eq!(cluster_of(&conn, 20 + k), Some(78));
         }
+    }
+
+    #[test]
+    fn faces_like_one_the_user_said_is_not_a_person_leave_people() {
+        let conn = db();
+        two_people(&conn);
+        // A statue the user removed, and the same statue in two more photos.
+        face(&conn, 30, 30, embedding(5, 0, None), 400.0);
+        face(&conn, 31, 31, embedding(5, 1, None), 400.0);
+        face(&conn, 32, 32, embedding(5, 2, None), 400.0);
+        regroup(&conn, 0.45).unwrap();
+        assert!(cluster_of(&conn, 31).is_some());
+        conn.execute(
+            "UPDATE faces SET cluster_id = NULL, user_confirmed = -1, quality = 25 WHERE id = 30",
+            [],
+        )
+        .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert_eq!(cluster_of(&conn, 31), None);
+        assert_eq!(cluster_of(&conn, 32), None);
+        // Everyone else stays.
+        assert!(cluster_of(&conn, 10).is_some());
+        assert!(cluster_of(&conn, 20).is_some());
+        // A blurry one teaches nothing: a smudge resembles every blur.
+        conn.execute("UPDATE faces SET quality = 12 WHERE id = 30", [])
+            .unwrap();
+        regroup(&conn, 0.45).unwrap();
+        assert!(cluster_of(&conn, 31).is_some());
     }
 
     #[test]

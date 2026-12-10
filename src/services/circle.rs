@@ -8,7 +8,8 @@
 //! So a face is *prominent* when the photo is about them: big enough, not
 //! dwarfed by the main faces, and not a blur behind a sharp subject (see
 //! [`PROMINENT`]). Someone is *close* (your people) when they are named, are
-//! you, or are prominent on at least [`CLOSE_DAYS`] different days; everyone
+//! you, or are prominent on at least [`CLOSE_DAYS`] different days or in
+//! [`CLOSE_PHOTOS`] photos; everyone
 //! else is folded away as "others" and never asked about. The user can set a
 //! person aside ("not someone I keep up with"): their face is then ignored
 //! everywhere, while every photo they appear in stays.
@@ -36,6 +37,9 @@ pub const PROMINENT: &str = "(COALESCE(f.user_confirmed, 0) = 1 OR (
 
 /// Prominent on this many different days makes someone one of your people.
 pub const CLOSE_DAYS: i64 = 3;
+/// So does being prominent in this many photos, on any days: the cousin
+/// front and centre in 23 photos of one trip is one of your people too.
+pub const CLOSE_PHOTOS: i64 = 5;
 
 /// What is known about one person.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub struct Standing {
     pub named: bool,
     /// Different days they're prominent in a photo.
     pub prominent_days: i64,
+    /// Photos they're prominent in.
+    pub prominent_photos: i64,
     pub set_aside: bool,
     pub is_you: bool,
     /// "MM-DD", once the user confirmed it.
@@ -52,7 +58,11 @@ pub struct Standing {
 impl Standing {
     /// One of your people: shown first, talked about in titles, asked about.
     pub fn close(&self) -> bool {
-        !self.set_aside && (self.is_you || self.named || self.prominent_days >= CLOSE_DAYS)
+        !self.set_aside
+            && (self.is_you
+                || self.named
+                || self.prominent_days >= CLOSE_DAYS
+                || self.prominent_photos >= CLOSE_PHOTOS)
     }
 }
 
@@ -83,6 +93,7 @@ pub fn standings_for(
                 Standing {
                     named: r.get(1)?,
                     prominent_days: 0,
+                    prominent_photos: 0,
                     set_aside: r.get::<_, i64>(2)? != 0,
                     is_you: r.get::<_, i64>(3)? != 0,
                     birthday: r.get(4)?,
@@ -100,20 +111,24 @@ pub fn standings_for(
         ""
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT f.cluster_id, COUNT(DISTINCT substr(p.date_taken, 1, 10))
+        "SELECT f.cluster_id, COUNT(DISTINCT substr(p.date_taken, 1, 10)), COUNT(DISTINCT p.id)
            FROM faces f JOIN photos p ON p.id = f.photo_id
           WHERE f.cluster_id IS NOT NULL AND p.is_trashed = FALSE
-            AND p.date_taken IS NOT NULL
             AND COALESCE(f.user_confirmed, 0) >= 0 AND {PROMINENT} {filter}
           GROUP BY f.cluster_id"
     ))?;
     let rows = stmt.query_map(rusqlite::params_from_iter(person), |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })?;
     for row in rows {
-        let (id, days) = row?;
+        let (id, days, photos) = row?;
         if let Some(s) = out.get_mut(&id) {
             s.prominent_days = days;
+            s.prominent_photos = photos;
         }
     }
     Ok(out)
@@ -471,6 +486,22 @@ mod tests {
         assert!(!standings(&conn).unwrap()[&1].close());
         set_aside(&conn, 1, false).unwrap();
         assert!(standings(&conn).unwrap()[&1].close());
+    }
+
+    #[test]
+    fn someone_front_and_centre_in_many_photos_of_one_trip_is_your_people() {
+        let conn = db();
+        conn.execute_batch("INSERT INTO face_clusters (id) VALUES (1), (2);")
+            .unwrap();
+        for id in 1..=CLOSE_PHOTOS {
+            photo(&conn, id, &format!("2024-05-01 10:{id:02}:00"));
+            face(&conn, id, 1, 0.3);
+        }
+        // In fewer photos of that day: not yet.
+        for id in 1..CLOSE_PHOTOS {
+            face(&conn, id, 2, 0.3);
+        }
+        assert_eq!(close_people(&conn).unwrap(), vec![1]);
     }
 
     #[test]

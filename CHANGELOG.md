@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- People: someone front and centre in five or more photos is one of your
+  people, even if all from one trip; the rest are split into "Seen a few
+  times" and "Seen once". A face that isn't a person (a statue, a print on
+  a T-shirt, a poster) can be removed with one click there, and faces that
+  look like one you removed stay out of People too. A face that looks like
+  someone you named joins them even when an unnamed group you once kept
+  together looks like them as well.
 - "Me" and "myself" in Search and the Assistant mean the person you marked
   as you: "photos of me with Raaga". "Show me ..." is still just asking.
 - People you merge can be separated again at any time, not only while

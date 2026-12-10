@@ -933,6 +933,8 @@ pub enum PeopleQuestionDto {
         person: PersonDto,
         faces: Vec<String>,
         days: i64,
+        /// Photos they're front and centre in.
+        photos: i64,
     },
     /// "Are these all Amma?" for people given the same name: `person` has
     /// the most photos, `others` would merge into them. One face each.
@@ -1015,7 +1017,7 @@ pub async fn people_question(
     enum Ask {
         You(i64),
         Birthday(i64, String, usize),
-        Know(i64, i64),
+        Know(i64, i64, i64),
         SameName(Vec<i64>),
     }
     let (ask, faces) = {
@@ -1028,16 +1030,16 @@ pub async fn people_question(
         } else if let Some(g) = circle::birthday_candidates(conn)?.into_iter().next() {
             Some(Ask::Birthday(g.person_id, g.month_day, g.years))
         } else {
-            let mut regulars: Vec<(i64, i64)> = circle::standings(conn)?
+            let mut regulars: Vec<(i64, i64, i64)> = circle::standings(conn)?
                 .into_iter()
                 .filter(|(_, s)| s.close() && !s.named && !s.is_you)
-                .map(|(id, s)| (id, s.prominent_days))
+                .map(|(id, s)| (id, s.prominent_days, s.prominent_photos))
                 .collect();
-            regulars.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            regulars.sort_by(|a, b| (b.1, b.2).cmp(&(a.1, a.2)).then(a.0.cmp(&b.0)));
             let mut next = None;
-            for (id, days) in regulars {
+            for (id, days, photos) in regulars {
                 if !circle::was_asked(conn, &format!("know.{id}"))? {
-                    next = Some(Ask::Know(id, days));
+                    next = Some(Ask::Know(id, days, photos));
                     break;
                 }
             }
@@ -1059,7 +1061,7 @@ pub async fn people_question(
                 })
                 .map(|f| format!(".photovault/faces/{f}.jpg"))
                 .collect(),
-            Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => {
+            Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _, _) => {
                 same_person::sample_faces(conn, *id, 4)?
                     .into_iter()
                     .map(|f| format!(".photovault/faces/{f}.jpg"))
@@ -1069,7 +1071,7 @@ pub async fn people_question(
         (ask, faces)
     };
     let id = match &ask {
-        Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _) => *id,
+        Ask::You(id) | Ask::Birthday(id, _, _) | Ask::Know(id, _, _) => *id,
         Ask::SameName(ids) => ids[0],
     };
     let others: Vec<PersonDto> = match &ask {
@@ -1105,10 +1107,11 @@ pub async fn people_question(
             month_day,
             years,
         },
-        Ask::Know(_, days) => PeopleQuestionDto::Know {
+        Ask::Know(_, days, photos) => PeopleQuestionDto::Know {
             person,
             faces,
             days,
+            photos,
         },
         Ask::SameName(_) => PeopleQuestionDto::SameName {
             person,

@@ -442,3 +442,20 @@ fn regroup_a_real_library() {
         }
     }
 }
+
+/// Regroup a copy of a real library as it is (names, merges and the
+/// user's decisions kept), as the app does after a scan:
+/// SMRITI_FACE_EVAL_DB=copy.db cargo test --release --test face_regroup_eval regroup_as_is -- --ignored --nocapture
+#[test]
+#[ignore = "needs a copy of a real library: set SMRITI_FACE_EVAL_DB"]
+fn regroup_as_is() {
+    let Ok(path) = std::env::var("SMRITI_FACE_EVAL_DB") else {
+        eprintln!("SMRITI_FACE_EVAL_DB not set");
+        return;
+    };
+    let conn = Connection::open(&path).unwrap();
+    let repo = FaceRepo::new(&conn);
+    let started = std::time::Instant::now();
+    FaceProcessor::run_clustering(&repo, 0.50).unwrap();
+    eprintln!("regrouped as is in {:.1}s", started.elapsed().as_secs_f32());
+}
