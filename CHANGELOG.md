@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- Smriti learns from the people you name and the faces you correct. A
+  face joins someone when it looks like any of their faces, not only
+  their average one, so each face you confirm or move brings along the
+  look-alikes it stands for: glasses, a beard, a younger face. A person
+  split in two by a collage or a mirror photo comes back together. On a
+  real library, named people went from 89% to 99% of their faces found,
+  with none given to the wrong person.
 - People are grouped more completely and more cleanly. A group is now
   judged by its average face, so one look-alike pair can no longer chain
   two people together, and a face seen on its own joins the person it

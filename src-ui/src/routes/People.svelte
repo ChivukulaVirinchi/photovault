@@ -337,9 +337,13 @@
   {#if !loading}<span class="count mono">{yours.length.toLocaleString()}{" "}<span class="muted">{yours.length === 1 ? "person" : "people"}</span></span>{/if}
   {#if running && facesJob}
     <span class="run-status mono">
-      {facesJob.processed.toLocaleString()}{facesJob.total ? ` / ${facesJob.total.toLocaleString()}` : ""}
-      <span class="muted">·</span>
-      {(facesJob.faces_found ?? 0).toLocaleString()} new face{(facesJob.faces_found ?? 0) === 1 ? "" : "s"}
+      {#if facesJob.total}
+        {facesJob.processed.toLocaleString()} / {facesJob.total.toLocaleString()}
+        <span class="muted">·</span>
+        {(facesJob.faces_found ?? 0).toLocaleString()} face{(facesJob.faces_found ?? 0) === 1 ? "" : "s"} found
+      {:else}
+        <span class="muted">Getting ready…</span>
+      {/if}
     </span>
     <button class="ghost" disabled>Finding…</button>
   {:else}
@@ -675,9 +679,9 @@
   .small { font-size: var(--t-xs); }
 
   .live-faces {
-    margin-top: var(--s-6);
-    padding-top: var(--s-4);
-    border-top: 1px solid var(--line-soft);
+    margin-bottom: var(--s-7);
+    padding-bottom: var(--s-5);
+    border-bottom: 1px solid var(--line-soft);
   }
   .live-head {
     margin-bottom: var(--s-3);

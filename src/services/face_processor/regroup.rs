@@ -58,6 +58,24 @@ const PERSON_JOIN: f32 = 0.50;
 const PERSON_MARGIN: f32 = 0.12;
 /// A group is a person to join once it has this many faces, or a name.
 const PERSON_MIN_FACES: usize = 5;
+/// A face, or a group of faces, joins someone the user named (or vouched
+/// for) when it is this alike to the faces of theirs it most resembles
+/// ([`EXAMPLES`] of them), not only to their average face. Every face the
+/// user names, confirms or moves is such an example, so one correction
+/// brings along the look-alikes it stands for: glasses, a beard, a younger
+/// face. On a real library this found 137 of 161 missing faces of one
+/// person (a second group of them among those), with no face of another
+/// named person taken.
+const EXAMPLE_JOIN: f32 = 0.55;
+/// ... and this much more alike to them than to anyone else named.
+const EXAMPLE_MARGIN: f32 = 0.10;
+/// How many of a person's closest faces a face is compared with.
+const EXAMPLES: usize = 3;
+/// A face inside a group that doesn't, as a whole, belong to a named
+/// person may still join them on its own, by a stricter measure: groups
+/// built without the user's help sometimes hold two people.
+const EXAMPLE_JOIN_ALONE: f32 = 0.60;
+const EXAMPLE_MARGIN_ALONE: f32 = 0.15;
 
 /// Turn the Settings value (a distance, lower = stricter) into the average
 /// similarity two groups need to be one person.
@@ -437,6 +455,10 @@ fn regroup_with(
         }
     }
 
+    // Faces and groups that resemble some faces of a named person — not
+    // necessarily their average face — join them.
+    join_by_examples(&faces, &negatives, &mut groups, &mut group_of, &mut alive);
+
     // A face still on its own joins the person whose average face it
     // clearly matches. The people are fixed first, so the order faces are
     // looked at in doesn't matter.
@@ -484,6 +506,196 @@ fn regroup_with(
         Ok(Some(n)) => Ok(n),
         Ok(None) => Err(CHANGED_WHILE_GROUPING.to_string()),
         Err(e) => Err(err(e)),
+    }
+}
+
+/// Mean similarity of `v` to the [`EXAMPLES`] faces among `examples` it is
+/// most alike to.
+fn closest_examples(v: &[f32], examples: &[&[f32]]) -> f32 {
+    let mut top = [f32::MIN; EXAMPLES];
+    for e in examples {
+        let s = dot(v, e);
+        if s > top[EXAMPLES - 1] {
+            top[EXAMPLES - 1] = s;
+            top.sort_by(|a, b| b.total_cmp(a));
+        }
+    }
+    let n = examples.len().min(EXAMPLES);
+    if n == 0 {
+        return f32::MIN;
+    }
+    top[..n].iter().sum::<f32>() / n as f32
+}
+
+/// Join unnamed groups and lone faces to the named person whose own faces
+/// they resemble ([`EXAMPLE_JOIN`], [`EXAMPLE_MARGIN`]). The examples are
+/// the people's faces as they stand before this pass, so nothing chains
+/// through a face that joined in it.
+fn join_by_examples(
+    faces: &[Face],
+    negatives: &HashMap<i64, HashSet<i64>>,
+    groups: &mut [Group],
+    group_of: &mut [usize],
+    alive: &mut [bool],
+) {
+    let people: Vec<(usize, Vec<&[f32]>)> = (0..groups.len())
+        .filter(|&g| alive[g] && groups[g].anchor.is_some())
+        .map(|g| {
+            let members = &groups[g].members;
+            let good: Vec<&[f32]> = members
+                .iter()
+                .filter(|&&m| faces[m].good)
+                .map(|&m| faces[m].v.as_slice())
+                .collect();
+            let examples = if good.len() >= EXAMPLES {
+                good
+            } else {
+                members
+                    .iter()
+                    .filter(|&&m| faces[m].usable)
+                    .map(|&m| faces[m].v.as_slice())
+                    .collect()
+            };
+            (g, examples)
+        })
+        .filter(|(_, e)| !e.is_empty())
+        .collect();
+    if people.len() < 2 {
+        // With one person there is no one to tell them apart from.
+        return;
+    }
+    let score = |v: &[f32]| -> (f32, f32, usize) {
+        let mut best: (f32, usize) = (f32::MIN, usize::MAX);
+        let mut second = f32::MIN;
+        for (p, examples) in &people {
+            let s = closest_examples(v, examples);
+            if s > best.0 {
+                second = best.0;
+                best = (s, *p);
+            } else if s > second {
+                second = s;
+            }
+        }
+        (best.0, second, best.1)
+    };
+    let mut joins: Vec<(f32, usize, usize)> = Vec::new();
+    // Faces leaving a group that stays: (face, person).
+    let mut singles: Vec<(f32, usize, usize)> = Vec::new();
+    for g in 0..groups.len() {
+        if !alive[g] || groups[g].anchor.is_some() {
+            continue;
+        }
+        let readable: Vec<usize> = groups[g]
+            .members
+            .iter()
+            .copied()
+            .filter(|&m| faces[m].usable)
+            .collect();
+        if readable.is_empty() {
+            continue;
+        }
+        let mut best: (f32, usize) = (f32::MIN, usize::MAX);
+        let mut second = f32::MIN;
+        for (p, examples) in &people {
+            let score = readable
+                .iter()
+                .map(|&m| closest_examples(&faces[m].v, examples))
+                .sum::<f32>()
+                / readable.len() as f32;
+            if score > best.0 {
+                second = best.0;
+                best = (score, *p);
+            } else if score > second {
+                second = score;
+            }
+        }
+        if best.0 >= EXAMPLE_JOIN && best.0 - second.max(0.0) >= EXAMPLE_MARGIN {
+            joins.push((best.0, g, best.1));
+        } else if groups[g].members.len() > 1 {
+            for &m in &readable {
+                let (s, second, p) = score(&faces[m].v);
+                if s >= EXAMPLE_JOIN_ALONE && s - second.max(0.0) >= EXAMPLE_MARGIN_ALONE {
+                    singles.push((s, m, p));
+                }
+            }
+        }
+    }
+    joins.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, g, p) in joins {
+        if !alive[g] || !alive[p] {
+            continue;
+        }
+        if !groups[p].compatible(&groups[g]) {
+            // Kept apart by a photo they share (a collage, a mirror) or by
+            // the user's word about some of the faces: each face is judged
+            // on its own (below), those in shared photos or marked stay.
+            for m in groups[g].members.clone() {
+                if faces[m].usable {
+                    singles.push((f32::MAX, m, p));
+                }
+            }
+            continue;
+        }
+        let other = std::mem::take(&mut groups[g]);
+        alive[g] = false;
+        let person = &mut groups[p];
+        person.photos.extend(other.photos);
+        person.origins.extend(other.origins);
+        person.forbidden.extend(other.forbidden);
+        if !other.sum.is_empty() {
+            person
+                .sum
+                .iter_mut()
+                .zip(&other.sum)
+                .for_each(|(s, x)| *s += x);
+        }
+        for &m in &other.members {
+            group_of[m] = p;
+        }
+        person.members.extend(other.members);
+    }
+    singles.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, m, p) in singles {
+        let from = group_of[m];
+        if !alive[p] || from == p || groups[from].anchor.is_some() {
+            continue;
+        }
+        let photo = faces[m].photo;
+        let person = &groups[p];
+        let forbidden = faces[m]
+            .cluster
+            .is_some_and(|c| person.forbidden.contains(&c))
+            || person.photos.contains(&photo)
+            || negatives
+                .get(&faces[m].id)
+                .is_some_and(|no| !no.is_disjoint(&person.origins));
+        if forbidden {
+            continue;
+        }
+        // Out of its group: the group keeps its other faces and photos.
+        let g = &mut groups[from];
+        g.members.retain(|&x| x != m);
+        if !g.members.iter().any(|&x| faces[x].photo == photo) {
+            g.photos.remove(&photo);
+        }
+        if !g.sum.is_empty() {
+            g.sum.iter_mut().zip(&faces[m].v).for_each(|(s, x)| *s -= x);
+        }
+        if g.members.is_empty() {
+            alive[from] = false;
+        }
+        let person = &mut groups[p];
+        person.members.push(m);
+        person.photos.insert(photo);
+        if let Some(c) = faces[m].cluster {
+            person.origins.insert(c);
+        }
+        person
+            .sum
+            .iter_mut()
+            .zip(&faces[m].v)
+            .for_each(|(s, x)| *s += x);
+        group_of[m] = p;
     }
 }
 
@@ -1026,6 +1238,75 @@ mod tests {
         }
         assert_eq!(cluster_of(&conn, 25), Some(77));
         assert_ne!(cluster_of(&conn, 20), Some(77));
+    }
+
+    /// A face of person 0 in another look (glasses): mostly its own
+    /// direction, so far from their average face.
+    fn other_look(wobble: usize) -> Vec<u8> {
+        let mut v = vec![0f32; 512];
+        v[0] = 0.3;
+        v[50] = 0.95;
+        v[400] = 0.3;
+        v[100 + wobble] = 0.3;
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().flat_map(|x| (x / n).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn faces_like_the_ones_a_user_corrected_join_that_person() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO face_clusters (id, name, is_user_named) VALUES (77, 'Asha', 1), (78, 'Ben', 1);",
+        )
+        .unwrap();
+        // Asha, and three faces of hers in glasses the user put with her.
+        for k in 0..4 {
+            face(&conn, 10 + k, 1 + k, embedding(0, k as usize, None), 400.0);
+        }
+        for k in 0..3 {
+            face(&conn, 14 + k, 5 + k, other_look(k as usize), 400.0);
+        }
+        for k in 0..6 {
+            face(&conn, 20 + k, 10 + k, embedding(1, k as usize, None), 400.0);
+        }
+        conn.execute_batch(
+            "UPDATE faces SET cluster_id = 77 WHERE id BETWEEN 10 AND 16;
+             UPDATE faces SET user_confirmed = 1 WHERE id BETWEEN 14 AND 16;
+             UPDATE faces SET cluster_id = 78 WHERE id BETWEEN 20 AND 25;",
+        )
+        .unwrap();
+        // More of her in glasses, one in a photo she is already in (a
+        // collage), and two in one photo: one the user said isn't her.
+        for k in 0..4 {
+            face(&conn, 30 + k, 20 + k, other_look(10 + k as usize), 400.0);
+        }
+        face(&conn, 34, 2, other_look(20), 400.0);
+        face(&conn, 35, 30, other_look(21), 400.0);
+        face(&conn, 36, 30, other_look(22), 400.0);
+        conn.execute(
+            "INSERT INTO face_negatives (face_id, not_cluster_id) VALUES (36, 77)",
+            [],
+        )
+        .unwrap();
+
+        regroup(&conn, 0.45).unwrap();
+        for id in 30..34 {
+            assert_eq!(
+                cluster_of(&conn, id),
+                Some(77),
+                "face {id} should be Asha's"
+            );
+        }
+        assert_ne!(cluster_of(&conn, 34), Some(77), "two of her in one photo");
+        assert_eq!(cluster_of(&conn, 35), Some(77));
+        assert_ne!(
+            cluster_of(&conn, 36),
+            Some(77),
+            "the user said it isn't her"
+        );
+        for k in 0..6 {
+            assert_eq!(cluster_of(&conn, 20 + k), Some(78));
+        }
     }
 
     #[test]

@@ -302,6 +302,135 @@ fn regroup_a_real_library() {
             100.0 * together as f32 / total.max(1) as f32,
             per_person.join(" | ")
         );
+        // How the user's own corrections carry: name each person's main
+        // group, put `m` of their other faces into it by hand (spread over
+        // the rest), group again, and see how many of their faces join.
+        let simulate: Vec<usize> = std::env::var("SMRITI_FACE_EVAL_SIMULATE")
+            .ok()
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        if !simulate.is_empty() {
+            let snapshot: Vec<(i64, Option<i64>)> = {
+                let mut st = conn.prepare("SELECT id, cluster_id FROM faces").unwrap();
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            for m in simulate {
+                // Back to the grouping from scratch, unnamed.
+                conn.execute_batch(
+                    "UPDATE faces SET user_confirmed = 0; UPDATE face_clusters SET name = NULL;",
+                )
+                .unwrap();
+                for (f, c) in &snapshot {
+                    conn.execute(
+                        "UPDATE faces SET cluster_id = ?2 WHERE id = ?1",
+                        params![f, c],
+                    )
+                    .unwrap();
+                }
+                let mut person_cluster: HashMap<&str, i64> = HashMap::new();
+                let mut used = HashSet::new();
+                let mut names: Vec<&str> = by_name.keys().copied().collect();
+                names.sort_unstable_by_key(|n| std::cmp::Reverse(by_name[n].len()));
+                for n in &names {
+                    let mut counts: HashMap<i64, usize> = HashMap::new();
+                    for f in &by_name[n] {
+                        if let Some(g) = group_of.get(f) {
+                            *counts.entry(*g).or_default() += 1;
+                        }
+                    }
+                    let mut counts: Vec<_> = counts
+                        .into_iter()
+                        .filter(|(g, _)| !used.contains(g))
+                        .collect();
+                    counts.sort_by_key(|(g, c)| (std::cmp::Reverse(*c), *g));
+                    let Some(&(g, _)) = counts.first() else {
+                        continue;
+                    };
+                    used.insert(g);
+                    person_cluster.insert(n, g);
+                    conn.execute(
+                        "UPDATE face_clusters SET name = ?2 WHERE id = ?1",
+                        params![g, n],
+                    )
+                    .unwrap();
+                    let mut outside: Vec<i64> = by_name[n]
+                        .iter()
+                        .copied()
+                        .filter(|f| group_of.get(f) != Some(&g))
+                        .collect();
+                    outside.sort_unstable();
+                    let step = (outside.len() / m.max(1)).max(1);
+                    for f in outside.iter().step_by(step).take(m) {
+                        conn.execute(
+                            "UPDATE faces SET cluster_id = ?2, user_confirmed = 1 WHERE id = ?1",
+                            params![f, g],
+                        )
+                        .unwrap();
+                    }
+                }
+                FaceProcessor::run_clustering(&repo, threshold).unwrap();
+                let cluster_of: HashMap<i64, i64> = {
+                    let mut st = conn
+                        .prepare("SELECT id, cluster_id FROM faces WHERE cluster_id IS NOT NULL")
+                        .unwrap();
+                    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .collect()
+                };
+                let named_cluster: HashMap<String, i64> = {
+                    let mut st = conn
+                        .prepare("SELECT name, id FROM face_clusters WHERE name IS NOT NULL")
+                        .unwrap();
+                    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .collect()
+                };
+                let (mut kept, mut total, mut wrong) = (0, 0, 0);
+                let mut line = Vec::new();
+                for n in &names {
+                    let Some(&c) = named_cluster.get(*n) else {
+                        continue;
+                    };
+                    let k = by_name[n]
+                        .iter()
+                        .filter(|f| cluster_of.get(f) == Some(&c))
+                        .count();
+                    let w = cluster_of
+                        .iter()
+                        .filter(|(f, cc)| **cc == c && named.get(f).is_some_and(|x| x != n))
+                        .count();
+                    kept += k;
+                    total += by_name[n].len();
+                    wrong += w;
+                    line.push(format!(
+                        "{n} {k}/{}{}",
+                        by_name[n].len(),
+                        if w > 0 {
+                            format!(" +{w} wrong")
+                        } else {
+                            String::new()
+                        }
+                    ));
+                }
+                if let Some(dir) = &out_dir {
+                    let mut csv = String::from("face_id,group\n");
+                    for (f, g) in &cluster_of {
+                        csv.push_str(&format!("{f},{g}\n"));
+                    }
+                    std::fs::write(format!("{dir}/groups_sim_{m}.csv"), csv).unwrap();
+                }
+                eprintln!(
+                    "    named + {m} corrections each: {kept} of {total} ({:.1}%), {wrong} wrong\n      {}",
+                    100.0 * kept as f32 / total.max(1) as f32,
+                    line.join(" | ")
+                );
+            }
+        }
         if let Some(dir) = &out_dir {
             let mut csv = String::from("face_id,group\n");
             for (g, members) in &groups {

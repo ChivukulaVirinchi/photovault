@@ -196,10 +196,10 @@ impl FaceProcessor {
         let cfg = crate::config::AppConfig::load();
         let embedder_path = model_dir.join(&cfg.face_embedder_model);
         let measures_quality = regroup::measures_quality(&cfg.face_embedder_model);
-        Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
 
         let total = unprocessed.len();
         if total == 0 {
+            Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
             let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
             return Ok(FaceProcessingResult {
                 photos_processed: 0,
@@ -839,6 +839,9 @@ impl FaceProcessor {
         }
 
         // ---- Stage 4: Clustering ----
+        // After the photos, so faces looked at again in this run aren't
+        // measured twice: only earlier faces still without quality are.
+        Self::backfill_quality(&db.conn, drive_path, &embedder_path, measures_quality);
         let clusters_created = Self::run_clustering(&face_repo, clustering_threshold)?;
 
         // Emit one final Done tick for the UI.
