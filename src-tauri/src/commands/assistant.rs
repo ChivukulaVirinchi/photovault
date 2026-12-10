@@ -641,6 +641,16 @@ async fn run_plan_turn(
         plan.action = "search".into();
         plan.people = vec!["me".into()];
     }
+    // "Photos of me with Raaga": the planner sometimes keeps only Raaga.
+    if plan.action != "chat"
+        && smriti::services::circle::take_self(&message).0
+        && !plan
+            .people
+            .iter()
+            .any(|p| smriti::services::circle::is_self_word(p.trim()))
+    {
+        plan.people.insert(0, "me".into());
+    }
     let understood = plan_labels(&plan);
     {
         let mut assistant = state.assistant.lock().await;
@@ -824,7 +834,7 @@ fn asks_for_me(message: &str) -> bool {
             "photo" | "photos" | "pic" | "pics" | "pictures" | "picture" | "selfies" | "selfie"
         )
     });
-    photo_word && words.iter().any(|w| w == "me" || w == "myself")
+    photo_word && smriti::services::circle::take_self(message).0
 }
 
 fn first_missing(resolved: &Value) -> Option<String> {

@@ -178,6 +178,52 @@ pub fn you(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     .optional()
 }
 
+/// The person who is the user, with the name to show for them.
+pub fn you_named(conn: &Connection) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT c.id, COALESCE(NULLIF(TRIM(c.name), ''), 'You')
+           FROM person_marks m JOIN face_clusters c ON c.id = m.cluster_id
+          WHERE m.is_you = 1 LIMIT 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Whether `word` is how someone names themselves in a request.
+pub fn is_self_word(word: &str) -> bool {
+    matches!(word.to_lowercase().as_str(), "me" | "myself")
+}
+
+/// `text` with the words that mean the user as a person in the photos
+/// taken out, and whether there were any: "photos of me with Raaga" is
+/// about the user, "show me photos of Raaga" is not. "I" and "my" are left
+/// alone: "photos I took", "my car" aren't photos of the user.
+pub fn take_self(text: &str) -> (bool, String) {
+    const ASKING: &[&str] = &[
+        "show", "give", "find", "get", "send", "tell", "let", "help", "bring", "fetch", "pull",
+        "make", "create", "build", "list", "search",
+    ];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut found = false;
+    let mut kept = Vec::with_capacity(words.len());
+    for (i, word) in words.iter().enumerate() {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let asking = i > 0 && {
+            let before = words[i - 1]
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            ASKING.contains(&before.as_str())
+        };
+        if is_self_word(bare) && !asking {
+            found = true;
+        } else {
+            kept.push(*word);
+        }
+    }
+    (found, kept.join(" "))
+}
+
 /// A birthday the user confirmed, as "MM-DD".
 pub fn set_birthday(conn: &Connection, cluster: i64, month_day: &str) -> rusqlite::Result<()> {
     conn.execute(
@@ -482,5 +528,38 @@ mod tests {
             birthdays_on(&conn, "03-14").unwrap(),
             vec![(1, "Meera".to_string())]
         );
+    }
+
+    #[test]
+    fn me_is_the_user_unless_it_is_part_of_asking() {
+        assert_eq!(
+            take_self("photos of me with Raaga"),
+            (true, "photos of with Raaga".into())
+        );
+        assert_eq!(take_self("selfies of myself"), (true, "selfies of".into()));
+        assert_eq!(
+            take_self("Raaga and me, 2023"),
+            (true, "Raaga and 2023".into())
+        );
+        assert!(!take_self("show me photos of Raaga").0);
+        assert!(!take_self("make me an album of Goa").0);
+        assert!(!take_self("photos I took of my car").0);
+        assert!(take_self("show me photos of me").0);
+    }
+
+    #[test]
+    fn the_user_is_called_by_their_name_or_you() {
+        let conn = db();
+        assert_eq!(you_named(&conn).unwrap(), None);
+        conn.execute("INSERT INTO face_clusters (id) VALUES (5)", [])
+            .unwrap();
+        set_you(&conn, 5).unwrap();
+        assert_eq!(you_named(&conn).unwrap(), Some((5, "You".into())));
+        conn.execute(
+            "UPDATE face_clusters SET name = 'Virinchi' WHERE id = 5",
+            [],
+        )
+        .unwrap();
+        assert_eq!(you_named(&conn).unwrap(), Some((5, "Virinchi".into())));
     }
 }

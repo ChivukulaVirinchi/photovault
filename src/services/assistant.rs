@@ -304,6 +304,17 @@ impl AssistantService {
             if normalized.is_empty() {
                 continue;
             }
+            if crate::services::circle::is_self_word(query.trim()) {
+                match crate::services::circle::you_named(conn)? {
+                    Some((id, name)) => {
+                        if seen.insert(id) {
+                            matches.push(AssistantPersonRef { id, name });
+                        }
+                    }
+                    None => missing.push(query.clone()),
+                }
+                continue;
+            }
             // Someone named exactly that is who's meant. Otherwise match on
             // whole words, so "Amma" never finds "Mamma", but "Ravi" finds
             // "Ravi Kumar" and "my amma" finds "Amma".
@@ -1414,5 +1425,44 @@ mod tests {
         assert_eq!(ids("Ravi"), vec![3]);
         assert_eq!(ids("my amma"), vec![1]);
         assert_eq!(ids("Amm"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn me_resolves_to_the_person_who_is_the_user() {
+        let conn = conn();
+        conn.execute_batch(
+            "CREATE TABLE person_marks (cluster_id INTEGER PRIMARY KEY,
+                 set_aside INTEGER NOT NULL DEFAULT 0, is_you INTEGER NOT NULL DEFAULT 0, birthday TEXT);
+             INSERT INTO face_clusters (id, name, photo_count) VALUES (1, 'You', 5), (2, 'Raaga', 5);",
+        )
+        .unwrap();
+        let resolve =
+            |q: &str| AssistantService::resolve_people_queries(&conn, &[q.to_string()]).unwrap();
+        assert_eq!(
+            resolve("me").missing,
+            vec!["me".to_string()],
+            "nobody is marked as the user yet"
+        );
+        conn.execute(
+            "INSERT INTO person_marks (cluster_id, is_you) VALUES (1, 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            resolve("me")
+                .matches
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(
+            resolve("Myself")
+                .matches
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
     }
 }

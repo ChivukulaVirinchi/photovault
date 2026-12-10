@@ -91,7 +91,7 @@ pub(crate) const KNOWN_PEOPLE_CTE: &str = "known AS MATERIALIZED (
                    SELECT 1 FROM faces g WHERE g.photo_id = f.photo_id AND g.sharpness >= 150))))
              THEN substr(p.date_taken, 1, 10) END) >= 3)";
 
-/// The people [`KNOWN_PEOPLE_CTE`] picks out, worked out once and again
+/// The people `KNOWN_PEOPLE_CTE` picks out, worked out once and again
 /// only when faces, names or marks change: it scans every face, too slow to
 /// run for each title.
 pub fn known_people(conn: &Connection) -> std::sync::Arc<HashSet<i64>> {

@@ -632,6 +632,16 @@ impl SearchService {
         }
 
         let mut remaining = text.trim().to_string();
+        // "me" is whoever the user said they are.
+        let (about_you, without_self) = crate::services::circle::take_self(&remaining);
+        if about_you {
+            if let Some((id, name)) = crate::services::circle::you_named(conn)? {
+                remaining = without_self;
+                if !intent.people_all.iter().any(|p| p.id == id) {
+                    intent.people_all.push(ResolvedPerson { id, name });
+                }
+            }
+        }
         if !remaining.is_empty() {
             let people = Self::resolve_people(conn, &remaining)?;
             if !people.is_empty() {
@@ -1879,5 +1889,38 @@ mod tests {
             .interpreted
             .iter()
             .any(|f| f.kind == "semantic" && f.label == "car"));
+    }
+
+    #[test]
+    fn me_finds_the_person_the_user_said_is_them() {
+        let conn = search_test_conn();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS person_marks (cluster_id INTEGER PRIMARY KEY,
+                 set_aside INTEGER NOT NULL DEFAULT 0, is_you INTEGER NOT NULL DEFAULT 0, birthday TEXT);",
+        )
+        .unwrap();
+        insert_photo(&conn, 1, "both", "2024-01-01T10:00:00Z");
+        insert_photo(&conn, 2, "raaga", "2024-01-02T10:00:00Z");
+        insert_photo(&conn, 3, "me", "2024-01-03T10:00:00Z");
+        insert_person(&conn, 7, "You", &[1, 3]);
+        insert_person(&conn, 8, "Raaga", &[1, 2]);
+        conn.execute(
+            "INSERT INTO person_marks (cluster_id, is_you) VALUES (7, 1)",
+            [],
+        )
+        .unwrap();
+
+        let both =
+            SearchService::search_unified_with_semantic(&conn, "me with Raaga", vec![]).unwrap();
+        assert_eq!(both.photo_ids, vec![1]);
+        let asking =
+            SearchService::search_unified_with_semantic(&conn, "show me Raaga", vec![]).unwrap();
+        let people: Vec<&str> = asking
+            .interpreted
+            .iter()
+            .filter(|f| f.kind == "person")
+            .map(|f| f.label.as_str())
+            .collect();
+        assert_eq!(people, vec!["Raaga"], "\"show me\" is asking, not the user");
     }
 }

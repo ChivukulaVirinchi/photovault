@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- "Me" and "myself" in Search and the Assistant mean the person you marked
+  as you: "photos of me with Raaga". "Show me ..." is still just asking.
 - People you merge can be separated again at any time, not only while
   the Undo button is showing: the person's More menu lists each merge.
 - The Assistant no longer mixes up people whose names sit inside each
