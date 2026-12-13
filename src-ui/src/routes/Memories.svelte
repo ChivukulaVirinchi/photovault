@@ -210,7 +210,7 @@
         <div class="card-wrap">
         <a
           class="card"
-          href="#/memory?id={c.id}&play=1"
+          href="#/memory?id={c.id}"
           use:thumbnailOnVisible={{
             id: c.hero_photo_id,
             thumbnailPath: c.hero_thumbnail_path,
@@ -267,7 +267,8 @@
   }
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    /* The size of the collages above; small enough that the 430 px cover stays sharp. */
+    grid-template-columns: repeat(auto-fill, minmax(170px, 200px));
     gap: var(--s-4);
   }
   .card-wrap { position: relative; }
@@ -290,7 +291,7 @@
   .card-wrap:hover .hide, .hide:focus-visible { opacity: 1; }
   .card {
     display: block;
-    aspect-ratio: 3 / 4;
+    aspect-ratio: 4 / 5;
     background: var(--bg-card);
     border-radius: var(--r-md);
     overflow: hidden;
@@ -315,7 +316,7 @@
     inset: 0;
     display: flex;
     align-items: flex-end;
-    padding: var(--s-5);
+    padding: var(--s-4);
     background: linear-gradient(
       to top,
       rgba(0, 0, 0, 0.82) 0%,
@@ -340,7 +341,7 @@
   }
   h3 {
     font-family: var(--font-story);
-    font-size: 2rem;
+    font-size: 1.35rem;
     font-weight: 600;
     color: #f4f1ea;
     line-height: 1.05;

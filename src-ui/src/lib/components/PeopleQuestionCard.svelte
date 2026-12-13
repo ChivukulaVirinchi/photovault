@@ -148,7 +148,7 @@
       <div class="body">
         {#if q.kind === "you"}
           <h3>Is this you?</h3>
-          <p>This face is front and centre more than anyone's. Knowing which is you lets Smriti say "you" in your memories.</p>
+          <p>This face is in your photos more than anyone's. Knowing which is you lets Smriti say "you" in your memories.</p>
           <div class="actions">
             <button class="primary" onclick={() => answer(q, "yes")} disabled={busy}>Yes, that's me</button>
             <button class="ghost" onclick={() => answer(q, "no")} disabled={busy}>No</button>
@@ -172,9 +172,9 @@
           <h3>Do you know them?</h3>
           <p>
             {#if q.days >= 3}
-              They're front and centre in your photos on {q.days} different days.
+              They keep turning up in your photos, on {q.days} different days.
             {:else}
-              They're front and centre in {q.photos} of your photos.
+              They're in {q.photos} of your photos, close up.
             {/if}
           </p>
           {#if naming}

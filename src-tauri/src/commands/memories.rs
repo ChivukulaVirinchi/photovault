@@ -1,7 +1,7 @@
 //! Memories — N-years-ago rediscovery (read-only).
 
 use chrono::Local;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::State;
 
 use crate::dto::{MemoryCardDto, MemoryDetailDto, PhotoSummaryDto};
@@ -310,25 +310,6 @@ fn collect_hero_inputs(
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::validated_album_name;
-    use crate::CommandError;
-
-    #[test]
-    fn memory_album_name_matches_album_validation() {
-        assert_eq!(validated_album_name(" Trip ".into()).unwrap(), "Trip");
-        assert!(matches!(
-            validated_album_name("   ".into()),
-            Err(CommandError::Validation { .. })
-        ));
-        assert!(matches!(
-            validated_album_name("Favorites".into()),
-            Err(CommandError::Validation { .. })
-        ));
-    }
-}
-
 /// Learn taste again when what it learns from changed (see
 /// `smriti::services::taste`), on its own connection and one thread, so
 /// Memories never waits for it: the next visit uses what it learned.
@@ -379,74 +360,21 @@ fn measure_quality(conn: &rusqlite::Connection, drive_root: &std::path::Path) {
     }
 }
 
-/// One photo in a memory's story.
-#[derive(Debug, Serialize)]
-pub struct StoryShotDto {
-    pub photo_id: i64,
-    pub hold_ms: u32,
-    /// Where to drift toward, as fractions of the photo.
-    pub focus: [f32; 2],
-}
+#[cfg(test)]
+mod tests {
+    use super::validated_album_name;
+    use crate::CommandError;
 
-#[derive(Debug, Serialize)]
-pub struct StoryChapterDto {
-    pub label: Option<String>,
-    pub shots: Vec<StoryShotDto>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct StoryDto {
-    pub title: String,
-    pub subtitle: String,
-    pub chapters: Vec<StoryChapterDto>,
-}
-
-/// A memory told as a short story: title, chapters, pacing, focus.
-#[tauri::command]
-pub async fn memories_story(
-    state: State<'_, AppState>,
-    args: MemoriesDetailArgs,
-) -> CommandResult<StoryDto> {
-    let memory_id = args.memory_id.clone();
-    let reel = on_own_connection(&state, move |conn, clutter| {
-        let today = Local::now().date_naive();
-        let card = smriti::services::memories::generate_for_today_cached(conn, today)
-            .map_err(|s| CommandError::internal(format!("memories: {s}")))?
-            .into_iter()
-            .find(|c| c.id == memory_id)
-            .ok_or_else(|| CommandError::not_found("memory", memory_id.clone()))?;
-        let ids: Vec<i64> = card
-            .photo_ids
-            .iter()
-            .copied()
-            .filter(|id| !clutter.contains(id))
-            .collect();
-        let ids = if ids.is_empty() {
-            card.photo_ids.clone()
-        } else {
-            ids
-        };
-        Ok(smriti::services::reel::build(conn, &ids, &card.title)?)
-    })
-    .await?;
-    Ok(StoryDto {
-        title: reel.title,
-        subtitle: reel.subtitle,
-        chapters: reel
-            .chapters
-            .into_iter()
-            .map(|c| StoryChapterDto {
-                label: c.label,
-                shots: c
-                    .shots
-                    .into_iter()
-                    .map(|s| StoryShotDto {
-                        photo_id: s.photo_id,
-                        hold_ms: s.hold_ms,
-                        focus: [s.focus.0, s.focus.1],
-                    })
-                    .collect(),
-            })
-            .collect(),
-    })
+    #[test]
+    fn memory_album_name_matches_album_validation() {
+        assert_eq!(validated_album_name(" Trip ".into()).unwrap(), "Trip");
+        assert!(matches!(
+            validated_album_name("   ".into()),
+            Err(CommandError::Validation { .. })
+        ));
+        assert!(matches!(
+            validated_album_name("Favorites".into()),
+            Err(CommandError::Validation { .. })
+        ));
+    }
 }

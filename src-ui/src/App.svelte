@@ -421,7 +421,7 @@
         {:else if route.path === "/album" && intParam("id") != null}
           <Lazy load={loadAlbumDetail} title="Album" props={{ id: intParam("id")! }} />
         {:else if route.path === "/memory" && route.params.id}
-          <Lazy load={loadMemoryDetail} title="Memory" props={{ id: route.params.id, play: route.params.play === "1" }} />
+          <Lazy load={loadMemoryDetail} title="Memory" props={{ id: route.params.id }} />
         {:else if route.path === "/duplicate" && positiveIntParam("id") != null}
           <Lazy load={loadDuplicateDetail} title="Duplicate group" props={{ id: positiveIntParam("id")! }} />
         {:else if route.path === "/burst" && positiveIntParam("id") != null}

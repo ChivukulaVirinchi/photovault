@@ -17,19 +17,15 @@
   import SelectionBar from "../lib/components/SelectionBar.svelte";
   import AddToAlbumDialog from "../lib/components/AddToAlbumDialog.svelte";
   import Check from "lucide-svelte/icons/check";
-  import Play from "lucide-svelte/icons/play";
   import LayoutDashboard from "lucide-svelte/icons/layout-dashboard";
   import EyeOff from "lucide-svelte/icons/eye-off";
   import { collage } from "../lib/stores/collage.svelte";
   import type { PhotoSummaryDto } from "../lib/api/types";
   import type { MemoryCard } from "../lib/api/all";
-  import StoryPlayer from "../lib/components/StoryPlayer.svelte";
   import { chapters } from "../lib/chapters";
 
-  /// `play`: opened to watch it, so it starts as a story and closing it
-  /// goes back to wherever it was opened from.
-  interface Props { id: string; play?: boolean }
-  let { id, play = false }: Props = $props();
+  interface Props { id: string }
+  let { id }: Props = $props();
 
   let card = $state<MemoryCard | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
@@ -38,8 +34,6 @@
   let showAddDialog = $state(false);
   let scrollEl = $state<HTMLDivElement | undefined>(undefined);
   let actionBusy = $state(false);
-  // svelte-ignore state_referenced_locally
-  let playing = $state(play);
   let loadSeq = 0;
   let mounted = true;
   let scrollRestored = false;
@@ -128,7 +122,7 @@
       .replace(/\b\w/g, (m) => m.toUpperCase());
   }
   function onGlobalKey(e: KeyboardEvent) {
-    if (playing || ignoreShortcut(e)) return;
+    if (ignoreShortcut(e)) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
       const ids = photos.map((p) => p.id);
       if (ids.length > 0) { selection.replace(new Set(ids)); e.preventDefault(); }
@@ -224,13 +218,6 @@
     }
   }
 
-  /// Play the memory as a short story.
-  function playStory() {
-    if (!card || photos.length === 0) return;
-    selection.clear();
-    playing = true;
-  }
-
   $effect(() => { void id; load(); });
 </script>
 
@@ -248,10 +235,6 @@
       <button class="ghost icon-action" onclick={hideMemory} disabled={actionBusy} title="Hide this memory" aria-label="Hide this memory">
         <EyeOff size={15} strokeWidth={2} />
       </button>
-      <button class="ghost with-icon" onclick={playStory} disabled={photos.length === 0} title="Play as a story, with music" aria-label="Play this memory as a story">
-        <Play size={14} strokeWidth={2} />
-        Play
-      </button>
       <button class="ghost with-icon" onclick={() => collage.showBest({ photoIds: photos.map((p) => p.id) })}
         disabled={photos.length < 2 || collage.picking} title="Make a collage">
         <LayoutDashboard size={14} strokeWidth={1.9} />
@@ -267,10 +250,6 @@
 {/if}
 
 {#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}
-
-{#if playing}
-  <StoryPlayer memoryId={id} onclose={() => (play ? history.back() : (playing = false))} />
-{/if}
 
 <div class="page-scroll" bind:this={scrollEl} use:marqueeSelect={{ getAllIds: () => photos.map((p) => p.id) }}>
   {#each chapters(photos) as ch, ci (ch.photos[0]?.id ?? ci)}

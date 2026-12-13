@@ -29,7 +29,6 @@ pub mod quality;
 pub mod raw_containers;
 #[cfg(feature = "raw")]
 pub mod raw_preview;
-pub mod reel;
 pub mod reindexer;
 pub mod same_person;
 pub mod scanner;

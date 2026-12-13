@@ -50,10 +50,6 @@ preferred, photos with faces ranked higher, recency breaks ties.
 
 - **Open a memory card** to see all the photos behind it as a
   filmstrip.
-- **Play** a memory as a short story: a title, chapters as the days and
-  places change, and each photo held for as long as it deserves, drifting
-  toward the faces in it. <kbd>Space</kbd> pauses, arrows step,
-  <kbd>Esc</kbd> closes.
 - **Dismiss a memory** if you don't want to see it again — useful for
   trips or events you'd rather forget. Dismissed memories don't
   resurface in future months.

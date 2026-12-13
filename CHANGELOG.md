@@ -8,10 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Memories play as a short story: an opening title, chapters as the days
-  and places change, each photo held as long as it deserves (favourites
-  longer) and drifting slowly toward the faces in it, then a quiet ending
-  with Play again. Space pauses, arrows step, Esc closes.
 - Smriti learns what you treasure, without asking: from the photos you
   favourite, share and come back to, and the ones you throw away. Memories
   then pick photos, covers and their order closer to your taste, and so do
@@ -48,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to replace itself.
 
 ### Changed
+- Memory cards are smaller, the size of the collages beside them, so their
+  covers stay sharp; opening one shows its photos.
+- "Do you know them?" reads more naturally: "They're in 8 of your photos,
+  close up."
 - Every photo's faces are looked at once more with the corrected face
   finder. Each face found again keeps its person, its name and every
   decision about it, and only gets the better reading; faces missed

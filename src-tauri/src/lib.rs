@@ -167,7 +167,6 @@ pub fn run() {
             commands::memories::memories_today,
             commands::memories::memories_surprise,
             commands::memories::memories_detail,
-            commands::memories::memories_story,
             commands::memories::memories_save_as_album,
             commands::memories::memories_hide,
             commands::memories::memories_unhide,
