@@ -28,15 +28,17 @@ remain usable offline.
 The requests go to `tile.openstreetmap.org` and include only the
 standard headers any HTTP client sends (User-Agent, Accept).
 
-**Elevation tiles.** When a journey is shown in 3D (**Map → Journeys**),
-Smriti also downloads elevation tiles for the area on screen, from the
-public [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on
-`s3.amazonaws.com`. Like map tiles, a request names only the map square
-being drawn, never a photo or its exact location, and the tiles are kept in
-the same local cache, so a journey seen once shows in 3D offline. Turning
-3D off for a journey (the **3D** button) stops these requests; the map
-stays flat and everything else works. A hilly journey typically needs
-5–25 MB of them the first time.
+**Journeys: satellite imagery and elevation.** A journey (**Map →
+Journeys**) is shown over satellite imagery from Esri World Imagery
+(`server.arcgisonline.com`), with place names from the same service, and in
+3D where the land rises, with elevation tiles from the public
+[Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on
+`s3.amazonaws.com`. Like map tiles, each request names only the map square
+being drawn, never a photo or its exact location, and everything fetched is
+kept in the same local cache, so a journey seen once plays again offline.
+The **Map** button shows the journey on OpenStreetMap instead, and the
+**3D** button turns elevation off. Watching a long journey once fetches
+roughly 20–60 MB of imagery and elevation.
 
 ### 2. Optional asset pack (one-time, opt-in)
 

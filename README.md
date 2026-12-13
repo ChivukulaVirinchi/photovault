@@ -236,8 +236,8 @@ is not a direct response to something you clicked**. Nothing else leaves your
 machine — ever. No telemetry, no analytics, no "anonymous usage statistics."
 
 1. **Map tiles** when you open the Map view (`tile.openstreetmap.org`), and
-   elevation tiles when a journey is shown in 3D (`s3.amazonaws.com`, public
-   Terrain Tiles). Cached locally.
+   satellite imagery and elevation when you watch a journey
+   (`server.arcgisonline.com`, `s3.amazonaws.com`). Cached locally.
 2. **Asset pack download** (`github.com/.../releases`, ~285 MB), one-time, opt-in.
 3. **Visual-search models** (`huggingface.co/immich-app/...`, ~1.5 GB), part of the
    same opt-in smart-features setup. Text and photo vectors are computed on your

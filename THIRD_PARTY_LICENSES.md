@@ -16,6 +16,12 @@ Map tiles used in the Map view.
 - Attribution: OpenStreetMap contributors
 - The map view includes attribution text in-app.
 
+### Esri World Imagery
+Satellite imagery and place-name overlays behind journeys.
+- Attribution: Esri, Maxar, Earthstar Geographics, and the GIS User Community
+- Terms: https://www.esri.com/en-us/legal/terms/full-master-agreement
+- The journey map includes attribution text in-app.
+
 ### Terrain Tiles (elevation)
 Elevation for journeys shown in 3D, from the public Terrain Tiles dataset
 (AWS Open Data), compiled by Mapzen from SRTM, ETOPO1, GMTED and other

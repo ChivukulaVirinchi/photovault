@@ -537,6 +537,8 @@ export interface Journey {
   segments: JourneySegment[];
   photos: JourneyPhoto[];
   chapters: JourneyChapter[];
+  /** Photos to stop at while reliving it (indices into `photos`). */
+  moments: number[];
   stats: JourneyStats;
   bbox: [number, number, number, number];
   people_named: { id: number; name: string | null; photo_count: number }[];

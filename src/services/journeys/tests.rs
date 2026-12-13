@@ -378,3 +378,71 @@ fn stored_dates_of_every_shape_are_read() {
     }
     assert!(parse_time("bad").is_none());
 }
+
+fn route_photo(id: i64, day: i64, hour: u32, at: (f64, f64)) -> route::RoutePhoto {
+    route::RoutePhoto {
+        photo_id: id,
+        taken: format!("2024-06-{:02}T{hour:02}:00:00", day),
+        lat: at.0,
+        lon: at.1,
+        alt: None,
+        approximate: false,
+        day,
+        stop: None,
+        thumbnail_path: None,
+        width: None,
+        height: None,
+        is_video: false,
+    }
+}
+
+#[test]
+fn moments_cover_every_day_skip_what_is_left_out_and_stay_few() {
+    // Five days, forty photos a day in four places, one photo an hour.
+    let mut photos = Vec::new();
+    let mut scores = std::collections::HashMap::new();
+    for day in 1..=5 {
+        for h in 0..10u32 {
+            for place in 0..4 {
+                let id = photos.len() as i64 + 1;
+                let at = (30.0 + day as f64 * 0.5 + place as f64 * 0.1, 78.0);
+                let mut p = route_photo(id, day, 6 + h, at);
+                p.taken = format!("2024-06-{day:02}T{:02}:{:02}:00", 6 + h, place * 14);
+                photos.push(p);
+                // Day 3's photos are all videos or clutter except one.
+                if day != 3 || (h == 4 && place == 2) {
+                    scores.insert(id, (id % 7) as f64);
+                }
+            }
+        }
+    }
+    let moments = route::pick_moments(&photos, &scores, None);
+    let days: std::collections::BTreeSet<i64> = moments.iter().map(|&k| photos[k].day).collect();
+    assert_eq!(days.len(), 5, "{moments:?}");
+    assert!(moments
+        .iter()
+        .all(|&k| scores.contains_key(&photos[k].photo_id)));
+    assert!(
+        moments.len() <= 48 && moments.len() >= 6,
+        "{}",
+        moments.len()
+    );
+    assert!(moments.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn far_off_places_are_named_by_the_place_they_belong_to() {
+    assert_eq!(route::place_of("near Uttarkashi"), "Uttarkashi");
+    assert_eq!(route::place_of("beyond Uttarkashi"), "Uttarkashi");
+    assert_eq!(route::place_of("55 km from Ukhimath"), "Ukhimath");
+    assert_eq!(route::place_of("Leh"), "Leh");
+}
+
+#[test]
+fn a_detour_is_far_off_the_way_between_homes() {
+    let jabalpur = (23.18, 79.95);
+    let vizag = (17.69, 83.22);
+    // Varanasi is far north of the way; a town just past Vizag is not.
+    assert!(route::off_line_km((25.32, 82.97), jabalpur, vizag) > 300.0);
+    assert!(route::off_line_km((18.3, 83.9), jabalpur, vizag) < 120.0);
+}

@@ -86,18 +86,22 @@
               {#if j.cover_photo_id && (covers[j.cover_photo_id] ?? j.cover_thumbnail_path)}
                 <img src={thumbUrl(libraryStore.driveRoot, covers[j.cover_photo_id] ?? j.cover_thumbnail_path) ?? ""} alt="" loading="lazy" />
               {/if}
+              <div class="shade"></div>
               {#if j.sketch.length >= 2}
+                {@const d = sketch(j)}
                 <svg class="sketch" viewBox="0 0 100 100" aria-hidden="true">
-                  <path d={sketch(j)} />
+                  <path class="under" d={d} />
+                  <path d={d} />
+                  <circle cx={d.split("L")[0].slice(1).split(",")[0]} cy={d.split("L")[0].slice(1).split(",")[1]} r="5" />
                 </svg>
               {/if}
-            </div>
-            <div class="text">
-              <h3>{j.title}</h3>
-              <p class="dates">{journeyDates(j.start, j.end)}{#if kindLabel[j.kind]} · {kindLabel[j.kind]}{/if}</p>
-              <p class="facts">
-                {countOf(j.days, "day")} · {distanceLabel(j.km)}{#if j.highest_m != null && j.highest_m >= 1000} · up to {altitudeLabel(j.highest_m)}{/if}
-              </p>
+              <div class="text">
+                <p class="dates">{journeyDates(j.start, j.end)}{#if kindLabel[j.kind]} · {kindLabel[j.kind]}{/if}</p>
+                <h3>{j.title}</h3>
+                <p class="facts">
+                  {countOf(j.days, "day")} · {distanceLabel(j.km)}{#if j.highest_m != null && j.highest_m >= 1000} · ▲ {Math.round(j.highest_m).toLocaleString()} m{/if}
+                </p>
+              </div>
             </div>
           </a>
         {/each}
@@ -112,42 +116,44 @@
   h2 { font-size: 1rem; font-weight: 600; margin: 0 0 var(--s-3); color: var(--ink-2); }
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(190px, 230px));
     gap: var(--s-4);
   }
   .card {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
+    display: block;
+    border-radius: 14px;
     overflow: hidden;
-    background: var(--bg-paper);
-    color: inherit;
+    color: #fff;
     text-decoration: none;
-    transition: transform 0.15s, box-shadow 0.15s;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+    transition: transform 0.18s, box-shadow 0.18s;
   }
-  .card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12); }
-  .cover { position: relative; aspect-ratio: 16 / 10; background: var(--bg-sunk, #e9e4da); }
-  .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .card:hover { transform: translateY(-3px); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22); }
+  .cover { position: relative; aspect-ratio: 4 / 5; background: #3a332c; }
+  .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .shade {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top, rgba(10, 8, 6, 0.82) 0%, rgba(10, 8, 6, 0.35) 38%, rgba(10, 8, 6, 0) 60%);
+  }
   .sketch {
     position: absolute;
-    right: 8px;
-    bottom: 8px;
-    width: 64px;
-    height: 64px;
-    padding: 4px;
-    border-radius: 6px;
-    background: rgba(255, 250, 240, 0.88);
+    right: 10px;
+    top: 10px;
+    width: 58px;
+    height: 58px;
+    padding: 5px;
+    border-radius: 10px;
+    background: rgba(20, 16, 12, 0.45);
+    backdrop-filter: blur(6px);
   }
-  .sketch path {
-    fill: none;
-    stroke: #c2562f;
-    stroke-width: 3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .text { padding: var(--s-3) var(--s-4) var(--s-4); }
-  h3 { margin: 0; font-size: 0.98rem; line-height: 1.3; }
-  .dates, .facts { margin: 4px 0 0; font-size: 0.8rem; color: var(--ink-3); }
+  .sketch path { fill: none; stroke: #ffb55c; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  .sketch path.under { stroke: rgba(0, 0, 0, 0.4); stroke-width: 8; }
+  .sketch circle { fill: #fff; }
+  .text { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 16px 16px; }
+  .text, .text h3, .text p { color: #fff; }
+  h3 { margin: 2px 0 0; font-size: 1.12rem; line-height: 1.25; font-weight: 650; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.4); }
+  .dates { margin: 0; font-size: 0.74rem; letter-spacing: 0.05em; text-transform: uppercase; opacity: 0.85; }
+  .facts { margin: 6px 0 0; font-size: 0.8rem; opacity: 0.9; }
   .empty { max-width: 46ch; color: var(--ink-2); line-height: 1.5; }
 </style>

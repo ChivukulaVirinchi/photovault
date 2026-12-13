@@ -11,14 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Journeys: relive a trip on the map. **Map → Journeys** lists the trips
   found in your photos, from where and when they were taken (not place
   names, so mountain valleys and empty coasts count too). Open one to see
-  the route beside the photos, day by day: scroll and the map follows, or
-  press Relive to move along it. Where the land rises it opens in 3D, with
-  a height strip and the highest point in metres and feet. Home can move
+  the whole route over satellite imagery, in 3D where the land rises;
+  Relive flies along it, coming down at the best few dozen photos and
+  showing each where it was taken, with the height of the land along the
+  journey in a strip you can drag through. Home can move
   (after a move, or living away from family), trips can be one-way, and
   days without location stay in the trip, placed between the photos
   around them. Albums and memories that are mostly one trip have a Relive
-  button. 3D uses public elevation tiles, fetched once per area and kept
-  in the map cache; offline or on slow graphics the map stays flat.
+  button, and a journey can be saved as an album. Imagery (Esri World
+  Imagery) and elevation (public terrain tiles) are fetched once per area
+  and kept in the map cache; offline it falls back to the plain map.
 - Smriti learns what you treasure, without asking: from the photos you
   favourite, share and come back to, and the ones you throw away. Memories
   then pick photos, covers and their order closer to your taste, and so do

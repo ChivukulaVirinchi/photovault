@@ -133,7 +133,7 @@ impl GeocodingService {
         // chosen originally: rural photos without a major town nearby
         // should fall through to the "Approx. lat/lng" UI fallback
         // rather than getting tagged with a village no one recognises.
-        let mut cities: Vec<(String, String, String, f64, f64, String)> = Vec::new();
+        let mut cities: Vec<(String, String, String, f64, f64, String, i64)> = Vec::new();
         for (min_lon, max_lon) in lon_ranges {
             let mut stmt = self
                 .conn
@@ -145,7 +145,8 @@ impl GeocodingService {
                     country_code,
                     latitude,
                     longitude,
-                    COALESCE(feature_code, '')
+                    COALESCE(feature_code, ''),
+                    COALESCE(population, 0)
                 FROM cities
                 WHERE latitude BETWEEN ?1 AND ?2
                   AND longitude BETWEEN ?3 AND ?4
@@ -167,6 +168,7 @@ impl GeocodingService {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     },
                 )
@@ -179,9 +181,18 @@ impl GeocodingService {
         // Walk every candidate and keep the best one according to
         // (feature_priority asc, distance asc). Anything farther than
         // MAX_CITY_DISTANCE_KM is filtered upfront so it can't win.
-        let mut best: Option<(GeocodingResult, u8, f64)> = None;
+        let mut best: Option<(GeocodingResult, u8, f64, f64)> = None;
 
-        for (city_name, country_name, _country_code, city_lat, city_lon, feature_code) in cities {
+        for (
+            city_name,
+            country_name,
+            _country_code,
+            city_lat,
+            city_lon,
+            feature_code,
+            population,
+        ) in cities
+        {
             let distance = Self::haversine_distance(lat, lon, city_lat, city_lon);
             if distance > max_km {
                 continue;
@@ -191,20 +202,28 @@ impl GeocodingService {
             } else {
                 0
             };
+            // Without ranking by kind, a bigger town a little farther off
+            // names a spot better than a hamlet just nearer: the one
+            // people will recognise, usually down the same valley.
+            let rank = if by_kind {
+                distance
+            } else {
+                distance / (1.0 + 0.25 * (population.max(1000) as f64 / 1000.0).log10())
+            };
             let candidate = GeocodingResult {
                 city: city_name,
                 country: country_name,
             };
             let take = match &best {
                 None => true,
-                Some((_, p, d)) => (priority, distance) < (*p, *d),
+                Some((_, p, r, _)) => (priority, rank) < (*p, *r),
             };
             if take {
-                best = Some((candidate, priority, distance));
+                best = Some((candidate, priority, rank, distance));
             }
         }
 
-        best.map(|(r, _, d)| (r, d))
+        best.map(|(r, _, _, d)| (r, d))
     }
 
     fn haversine_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {

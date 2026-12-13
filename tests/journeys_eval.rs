@@ -20,11 +20,29 @@ fn journeys_as_found() {
     };
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let started = std::time::Instant::now();
-    let found = journeys::find_with_home(&conn, None);
+    // SMRITI_JOURNEYS_HOME="lat,lon": a home set in Settings.
+    let home = std::env::var("SMRITI_JOURNEYS_HOME").ok().and_then(|v| {
+        let (a, b) = v.split_once(',')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    });
+    let found = journeys::find_with_home(&conn, home);
     let took = started.elapsed();
-    let summaries = journeys::route::summaries(&conn, &found);
+    let summaries = journeys::route::summaries(&conn, &found, &Default::default());
     println!("{} journeys in {took:?}", found.len());
     for s in &summaries {
+        if let Some(j) = found.iter().find(|j| j.id == s.id) {
+            let r = journeys::route::route(&conn, j, &Default::default());
+            let named: Vec<&str> = r.stops.iter().filter_map(|s| s.name.as_deref()).collect();
+            println!(
+                "      from {:?} via {:?} .. to {:?}",
+                named.first(),
+                named[named.len().min(1)..named.len().saturating_sub(1)]
+                    .iter()
+                    .take(4)
+                    .collect::<Vec<_>>(),
+                named.last()
+            );
+        }
         println!(
             "{:<12} {} .. {}  {:>3} days {:>5} photos {:>6.0} km  top {:>5}  {}",
             format!("{:?}", s.kind),
@@ -43,7 +61,7 @@ fn journeys_as_found() {
             .find(|j| j.id == id || j.start.to_string().starts_with(&id))
             .unwrap();
         let started = std::time::Instant::now();
-        let r = journeys::route::route(&conn, j);
+        let r = journeys::route::route(&conn, j, &Default::default());
         println!("\n{} — route in {:?}", r.title, started.elapsed());
         for s in &r.stops {
             println!(

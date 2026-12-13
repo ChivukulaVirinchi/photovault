@@ -9,21 +9,25 @@ use smriti::services::journeys::{self, route};
 use crate::state::AppState;
 use crate::{CommandError, CommandResult};
 
+use std::collections::HashSet;
+
 /// Runs on a connection of its own: finding journeys reads every photo's
 /// time and place, and shouldn't hold up the rest of the app.
 async fn on_own_connection<T: Send + 'static>(
     state: &State<'_, AppState>,
-    work: impl FnOnce(&rusqlite::Connection) -> CommandResult<T> + Send + 'static,
+    work: impl FnOnce(&rusqlite::Connection, &HashSet<i64>) -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
-    let drive_root = {
+    let (drive_root, runner) = {
         let lib_guard = state.library.read().await;
         let lib = lib_guard.as_ref().ok_or(CommandError::LibraryClosed)?;
-        lib.drive_root.clone()
+        (lib.drive_root.clone(), lib.semantic_runner.clone())
     };
     tauri::async_runtime::spawn_blocking(move || {
         let conn = smriti::db::open_secondary(&smriti::db::db_path_for(&drive_root))
             .map_err(|e| CommandError::internal(format!("journeys: {e}")))?;
-        work(&conn)
+        // Screenshots and notes taken on a trip aren't moments of it.
+        let clutter = crate::clutter::known(&drive_root, &runner, &conn).unwrap_or_default();
+        work(&conn, &clutter)
     })
     .await
     .map_err(|e| CommandError::internal(format!("journeys worker failed: {e}")))?
@@ -32,9 +36,9 @@ async fn on_own_connection<T: Send + 'static>(
 /// Every journey, newest first.
 #[tauri::command]
 pub async fn journeys_list(state: State<'_, AppState>) -> CommandResult<Vec<route::Summary>> {
-    on_own_connection(&state, |conn| {
+    on_own_connection(&state, |conn, clutter| {
         let all = journeys::all(conn);
-        Ok(route::summaries(conn, &all))
+        Ok(route::summaries(conn, &all, clutter))
     })
     .await
 }
@@ -65,13 +69,13 @@ pub async fn journeys_get(
     state: State<'_, AppState>,
     args: JourneysGetArgs,
 ) -> CommandResult<JourneyDto> {
-    on_own_connection(&state, move |conn| {
+    on_own_connection(&state, move |conn, clutter| {
         let all = journeys::all(conn);
         let journey = all
             .iter()
             .find(|j| j.id == args.id)
             .ok_or_else(|| CommandError::not_found("journey", &args.id))?;
-        let route = route::route(conn, journey);
+        let route = route::route(conn, journey, clutter);
         let people_named = route
             .people
             .iter()
@@ -107,7 +111,7 @@ pub async fn journeys_for_photos(
     state: State<'_, AppState>,
     args: JourneysForPhotosArgs,
 ) -> CommandResult<Option<String>> {
-    on_own_connection(&state, move |conn| {
+    on_own_connection(&state, move |conn, _| {
         Ok(journeys::for_photos(conn, &args.photo_ids).map(|j| j.id))
     })
     .await

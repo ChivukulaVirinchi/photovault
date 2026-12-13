@@ -59,17 +59,28 @@ a mountain valley or a beach far from any town counts like anywhere else.
   trip in two: a photo at home while the trip carries on far away is
   ignored.
 
-Open one to relive it: the route on the map beside the photos, day by
-day. Scroll the photos and the map follows; **Relive** moves along by
-itself, and any touch hands control back. Flights show dashed, and
-stretches with no photos between two places show as a straight dotted
-line, since the way taken isn't known.
+Open one and it shows the whole route over satellite imagery, in 3D
+where the land rises. **Relive** flies along it: the camera pulls back for
+long stretches and comes down at the moments worth stopping for, about a
+few dozen of the best photos (favourites, sharp shots, the people you
+know; never screenshots or near-black frames), each shown where it was
+taken. The strip along the bottom is the journey in time, with the height
+of the land along it and each day marked; drag it to go anywhere, or use
+← and → to step between moments and Space to pause. Dragging the map pauses
+too, so you can look around. **Photos** lists every photo, day by day, and
+at the end you can save the journey as an album.
 
-**3D.** Where the land rises, the journey opens in 3D with a height strip
-under the map (metres and feet), highest point marked. Elevation comes
-from public terrain tiles, downloaded the first time an area is shown and
-then cached with the map tiles (see [Privacy](../../PRIVACY.md)). Offline,
-or on a computer whose graphics can't keep up, the map stays flat.
+Stretches with no photos between two places show dashed and straight,
+since the way taken isn't known. A spot far from any town in the place
+data is named after the last place the journey went through ("beyond
+Uttarkashi").
+
+**Imagery and 3D.** Satellite imagery (Esri World Imagery) and elevation
+(public terrain tiles) are downloaded the first time an area is shown and
+then cached with the map tiles (see [Privacy](../../PRIVACY.md)). **Map**
+switches to OpenStreetMap; **3D** turns elevation on or off. Offline, it
+falls back to the plain map; on a computer whose graphics can't keep up,
+it goes flat.
 
 An album or memory that is mostly one journey has a **Relive** button too.
 
