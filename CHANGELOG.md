@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Security: serde_json updated to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
+
 - Faces the corrected re-scan didn't find again kept a reading from the old
   face alignment, in which different people look alike; they gathered into
   one "person" holding dozens of people. Each is now found again in its own
