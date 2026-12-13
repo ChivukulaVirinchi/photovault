@@ -19,13 +19,19 @@
   import Check from "lucide-svelte/icons/check";
   import LayoutDashboard from "lucide-svelte/icons/layout-dashboard";
   import EyeOff from "lucide-svelte/icons/eye-off";
+  import Play from "lucide-svelte/icons/play";
+  import { slideshow } from "../lib/stores/slideshow.svelte";
   import { collage } from "../lib/stores/collage.svelte";
   import type { PhotoSummaryDto } from "../lib/api/types";
   import type { MemoryCard } from "../lib/api/all";
   import { chapters } from "../lib/chapters";
 
-  interface Props { id: string }
-  let { id }: Props = $props();
+  /// `play`: opened from a memory card, so it starts as a slideshow, and
+  /// closing the slideshow goes back to Memories.
+  interface Props { id: string; play?: boolean }
+  let { id, play = false }: Props = $props();
+  // The slideshow this page started on opening, until it closes.
+  let playingFromCard = false;
 
   let card = $state<MemoryCard | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
@@ -111,8 +117,8 @@
   function memoryKindLabel(kind: string): string {
     if (kind === "on_this_day") return "From this day";
     if (kind === "fallback_window") return "From your library";
-    if (kind === "person_story") return "Together over time";
-    if (kind === "together_story") return "Side by side";
+    if (kind === "person_story") return "Over the years";
+    if (kind === "together_story") return "Together";
     if (kind === "birthday") return "Birthday";
     if (kind === "year_in_review") return "Your year";
     if (kind === "place_story") return "A place in your story";
@@ -198,10 +204,31 @@
         (a.date_taken ?? "￿").localeCompare(b.date_taken ?? "￿"));
       browseContext.set(`memory:${memoryId}`, photos.map((p) => p.id));
       void restoreSavedScroll();
+      if (play && photos.length > 0) {
+        playingFromCard = true;
+        startMemorySlideshow();
+      }
     } catch (e) {
       if (mounted && seq === loadSeq) error = commandErrorMessage(e);
     }
   }
+
+  function startMemorySlideshow() {
+    if (!card || photos.length === 0) return;
+    slideshow.start({
+      kind: "memory",
+      label: card.title,
+      ids: photos.map((p) => p.id),
+    });
+  }
+
+  // Opened to watch: closing the slideshow returns to where it was opened.
+  $effect(() => {
+    if (!slideshow.active && playingFromCard) {
+      playingFromCard = false;
+      history.back();
+    }
+  });
 
   async function saveAsAlbum() {
     if (!card || actionBusy) return;
@@ -234,6 +261,10 @@
     {#snippet actions()}
       <button class="ghost icon-action" onclick={hideMemory} disabled={actionBusy} title="Hide this memory" aria-label="Hide this memory">
         <EyeOff size={15} strokeWidth={2} />
+      </button>
+      <button class="ghost with-icon" onclick={startMemorySlideshow} disabled={photos.length === 0} title="Play as a slideshow">
+        <Play size={14} strokeWidth={2} />
+        Play
       </button>
       <button class="ghost with-icon" onclick={() => collage.showBest({ photoIds: photos.map((p) => p.id) })}
         disabled={photos.length < 2 || collage.picking} title="Make a collage">

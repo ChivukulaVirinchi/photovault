@@ -142,8 +142,8 @@
   function memoryKindLabel(kind: string): string {
     if (kind === "on_this_day") return "From this day";
     if (kind === "fallback_window") return "From your library";
-    if (kind === "person_story") return "Together over time";
-    if (kind === "together_story") return "Side by side";
+    if (kind === "person_story") return "Over the years";
+    if (kind === "together_story") return "Together";
     if (kind === "birthday") return "Birthday";
     if (kind === "year_in_review") return "Your year";
     if (kind === "place_story") return "A place in your story";
@@ -210,7 +210,7 @@
         <div class="card-wrap">
         <a
           class="card"
-          href="#/memory?id={c.id}"
+          href="#/memory?id={c.id}&play=1"
           use:thumbnailOnVisible={{
             id: c.hero_photo_id,
             thumbnailPath: c.hero_thumbnail_path,

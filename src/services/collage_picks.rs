@@ -496,7 +496,7 @@ impl SuggestionSource {
                 MemoryKind::FallbackWindow => "This week, years ago".into(),
                 MemoryKind::SeasonalRecap => "This month, years ago".into(),
                 MemoryKind::PersonStory => "Through the years".into(),
-                MemoryKind::TogetherStory => "Side by side".into(),
+                MemoryKind::TogetherStory => "Together".into(),
                 MemoryKind::Birthday => "A birthday".into(),
                 MemoryKind::PlaceStory => "A place you keep going back to".into(),
                 MemoryKind::YearRecap => "A year to remember".into(),

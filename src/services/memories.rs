@@ -983,7 +983,7 @@ fn together_story(conn: &Connection, today: NaiveDate) -> SqliteResult<Option<Me
     let title = match (name_a, name_b) {
         (Some(x), Some(y)) => format!("{x} and {y}, through the years"),
         (Some(x), None) | (None, Some(x)) => format!("{x} and a familiar face, over the years"),
-        (None, None) => "Side by side, through the years".to_string(),
+        (None, None) => "Two familiar faces, through the years".to_string(),
     };
     Ok(Some(Memory {
         id: format!("together-{a}_{b}-{}-{:03}", today.year(), today.ordinal()),
@@ -2078,7 +2078,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
         let story = together_story(&conn, today).unwrap().expect("a pair");
         assert_eq!(story.kind, MemoryKind::TogetherStory);
-        assert_eq!(story.title, "Side by side, through the years");
+        assert_eq!(story.title, "Two familiar faces, through the years");
         assert_eq!(story.photo_ids.len(), 9);
         assert!(story.id.starts_with("together-1_2-"));
         assert_eq!(hide_key(&story, None), "together:1_2");

@@ -45,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Memory cards are smaller, the size of the collages beside them, so their
-  covers stay sharp; opening one shows its photos.
+  covers stay sharp. Opening one plays it as a slideshow; closing returns to
+  Memories, and Play on a memory's page plays it again.
+- Memory labels read plainly: "Together" and "Over the years" instead of
+  "Side by side" and "Together over time".
 - "Do you know them?" reads more naturally: "They're in 8 of your photos,
   close up."
 - Every photo's faces are looked at once more with the corrected face
