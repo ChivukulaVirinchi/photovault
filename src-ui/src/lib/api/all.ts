@@ -461,6 +461,94 @@ export const memories = {
   unhide: (hideKey: string) => call<void>("memories_unhide", { hide_key: hideKey }),
 };
 
+// ---------- journeys ----------
+export type JourneyKind = "round_trip" | "move" | "between_homes" | "open";
+export interface JourneySummary {
+  id: string;
+  kind: JourneyKind;
+  title: string;
+  start: string;
+  end: string;
+  days: number;
+  km: number;
+  highest_m: number | null;
+  photo_count: number;
+  cover_photo_id: number | null;
+  cover_thumbnail_path: string | null;
+  /** [lon, lat] points tracing it. */
+  sketch: [number, number][];
+  /** [west, south, east, north] */
+  bbox: [number, number, number, number];
+}
+export interface JourneyStop {
+  lat: number;
+  lon: number;
+  role: "home" | "stop" | "passing";
+  name: string | null;
+  arrive: string | null;
+  leave: string | null;
+  photo_count: number;
+  first_photo: number | null;
+  highest_m: number | null;
+}
+export interface JourneySegment {
+  mode: "track" | "unknown" | "flight";
+  /** [lon, lat, alt] */
+  points: [number, number, number][];
+}
+export interface JourneyPhoto {
+  photo_id: number;
+  taken: string;
+  lat: number;
+  lon: number;
+  alt: number | null;
+  approximate: boolean;
+  day: number;
+  stop: number | null;
+  thumbnail_path: string | null;
+  width: number | null;
+  height: number | null;
+  is_video: boolean;
+}
+export interface JourneyChapter {
+  day: number;
+  date: string;
+  label: string | null;
+  first_photo: number;
+  photo_count: number;
+}
+export interface JourneyStats {
+  km: number;
+  days: number;
+  places: number;
+  highest_m: number | null;
+  highest_photo: number | null;
+  climb_m: number | null;
+  flights: number;
+}
+export interface Journey {
+  id: string;
+  kind: JourneyKind;
+  title: string;
+  origin_name: string | null;
+  start: string;
+  end: string;
+  stops: JourneyStop[];
+  segments: JourneySegment[];
+  photos: JourneyPhoto[];
+  chapters: JourneyChapter[];
+  stats: JourneyStats;
+  bbox: [number, number, number, number];
+  people_named: { id: number; name: string | null; photo_count: number }[];
+}
+export const journeys = {
+  list: () => call<JourneySummary[]>("journeys_list"),
+  get: (id: string) => call<Journey>("journeys_get", { id }),
+  /** The journey these photos are mostly from, if any. */
+  forPhotos: (photoIds: number[]) =>
+    call<string | null>("journeys_for_photos", { photo_ids: photoIds }),
+};
+
 // ---------- duplicates ----------
 export interface DupGroupSummary {
   id: number;

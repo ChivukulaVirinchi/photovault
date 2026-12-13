@@ -43,6 +43,8 @@
   const loadBursts = () => import("./routes/Bursts.svelte");
   const loadBurstDetail = () => import("./routes/BurstDetail.svelte");
   const loadTrash = () => import("./routes/Trash.svelte");
+  const loadJourneys = () => import("./routes/Journeys.svelte");
+  const loadJourney = () => import("./routes/Journey.svelte");
   const loadInsights = () => import("./routes/Insights.svelte");
   const loadSettings = () => import("./routes/Settings.svelte");
   const PRIMARY_TABS = new Set([
@@ -155,7 +157,7 @@
     "/search": "Search", "/map": "Map", "/duplicates": "Duplicates", "/bursts": "Bursts",
     "/insights": "Insights", "/trash": "Trash", "/settings": "Settings", "/photo": "Photo",
     "/album": "Album", "/memory": "Memory", "/person": "Person", "/duplicate": "Duplicates",
-    "/burst": "Burst", "/review-faces": "Review faces",
+    "/burst": "Burst", "/review-faces": "Review faces", "/journeys": "Journeys", "/journey": "Journey",
   };
   $effect(() => {
     const page = libraryStore.isOpen ? PAGE_TITLES[route.path] : null;
@@ -424,6 +426,10 @@
           <Lazy load={loadMemoryDetail} title="Memory" props={{ id: route.params.id, play: route.params.play === "1" }} />
         {:else if route.path === "/duplicate" && positiveIntParam("id") != null}
           <Lazy load={loadDuplicateDetail} title="Duplicate group" props={{ id: positiveIntParam("id")! }} />
+        {:else if route.path === "/journeys"}
+          <Lazy load={loadJourneys} title="Journeys" />
+        {:else if route.path === "/journey" && route.params.id}
+          <Lazy load={loadJourney} title="Journey" props={{ id: route.params.id }} />
         {:else if route.path === "/burst" && positiveIntParam("id") != null}
           <Lazy load={loadBurstDetail} title="Burst" props={{ id: positiveIntParam("id")! }} />
         {/if}

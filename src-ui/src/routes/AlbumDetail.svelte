@@ -6,7 +6,7 @@
   import { onMount, tick } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { commandErrorMessage } from "../lib/api";
-  import { albums, trash } from "../lib/api/all";
+  import { journeys, albums, trash } from "../lib/api/all";
   import { system } from "../lib/api/system";
   import { toasts } from "../lib/stores/toast.svelte";
   import { libraryStore } from "../lib/stores/library.svelte";
@@ -24,6 +24,7 @@
   import Download from "lucide-svelte/icons/download";
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import Play from "lucide-svelte/icons/play";
+  import RouteIcon from "lucide-svelte/icons/route";
   import LayoutDashboard from "lucide-svelte/icons/layout-dashboard";
   import { collage } from "../lib/stores/collage.svelte";
   import X from "lucide-svelte/icons/x";
@@ -38,6 +39,15 @@
   let album = $state<AlbumDto | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
   let albumPhotoIds = $state<number[]>([]);
+  // The journey this album is mostly from, to relive on the map.
+  let journeyId = $state<string | null>(null);
+  let journeyLookup = 0;
+  $effect(() => {
+    const ids = albumPhotoIds;
+    const seq = ++journeyLookup;
+    if (ids.length < 5) { journeyId = null; return; }
+    journeys.forPhotos(ids).then((j) => { if (seq === journeyLookup) journeyId = j; }).catch(() => {});
+  });
   let renaming = $state(false);
   let editName = $state("");
   let error = $state<string | null>(null);
@@ -519,6 +529,12 @@
         <button class="ghost icon-action" onclick={startAlbumSlideshow} disabled={photos.length === 0} title="Start slideshow" aria-label="Start album slideshow">
           <Play size={15} strokeWidth={2} />
         </button>
+        {#if journeyId}
+          <a class="relive" href="#/journey?id={encodeURIComponent(journeyId)}" title="Relive this trip on the map">
+            <RouteIcon size={14} strokeWidth={2} />
+            Relive
+          </a>
+        {/if}
         <SurpriseButton albumId={id} label={a.name} disabled={a.photo_count === 0} />
         <button class="ghost export-action" onclick={() => collage.showBest({ albumId: id })}
           disabled={a.photo_count < 2 || collage.picking} title="Make a collage">
@@ -747,4 +763,16 @@
   .export-modal footer {
     justify-content: flex-end;
   }
+  .relive {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 0.88rem;
+  }
+  .relive:hover { border-color: var(--accent); color: var(--accent); }
 </style>

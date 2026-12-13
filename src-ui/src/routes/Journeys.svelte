@@ -1,0 +1,153 @@
+<script lang="ts">
+  /** Every journey found in the photos, newest first, by year. */
+  import { commandErrorMessage } from "../lib/api";
+  import { journeys } from "../lib/api/all";
+  import type { JourneySummary } from "../lib/api/all";
+  import { libraryStore } from "../lib/stores/library.svelte";
+  import { thumbUrl } from "../lib/thumbnail";
+  import { thumbnailOnVisible } from "../lib/thumbnailRequest";
+  import { altitudeLabel, distanceLabel, journeyDates } from "../lib/journey";
+  import { countOf } from "../lib/format";
+  import DetailHeader from "../lib/components/DetailHeader.svelte";
+
+  let list = $state<JourneySummary[] | null>(null);
+  let error = $state<string | null>(null);
+  let covers = $state<Record<number, string>>({});
+
+  $effect(() => {
+    void libraryStore.driveRoot;
+    journeys.list().then((l) => (list = l)).catch((e) => (error = commandErrorMessage(e)));
+  });
+
+  const years = $derived.by(() => {
+    const out: { year: string; items: JourneySummary[] }[] = [];
+    for (const j of list ?? []) {
+      const year = j.start.slice(0, 4);
+      if (out.at(-1)?.year !== year) out.push({ year, items: [] });
+      out.at(-1)!.items.push(j);
+    }
+    return out;
+  });
+
+  /// The route's shape, fitted into a small box.
+  function sketch(j: JourneySummary): string {
+    const [w, s, e, n] = j.bbox;
+    const lat = ((s + n) / 2) * (Math.PI / 180);
+    const spanX = Math.max(1e-6, (e - w) * Math.cos(lat));
+    const spanY = Math.max(1e-6, n - s);
+    const scale = 88 / Math.max(spanX, spanY);
+    const ox = (100 - spanX * scale) / 2;
+    const oy = (100 - spanY * scale) / 2;
+    return j.sketch
+      .map(([lon, la], k) => `${k ? "L" : "M"}${(ox + (lon - w) * Math.cos(lat) * scale).toFixed(1)},${(100 - oy - (la - s) * scale).toFixed(1)}`)
+      .join("");
+  }
+
+  const kindLabel: Record<JourneySummary["kind"], string | null> = {
+    round_trip: null,
+    move: "Moved",
+    between_homes: null,
+    open: null,
+  };
+</script>
+
+<DetailHeader backHref="#/map" backLabel="Map">
+  {#snippet title()}<h1>Journeys</h1>{/snippet}
+  {#snippet subtitle()}
+    {#if list}<span>{countOf(list.length, "journey")}, found from where and when your photos were taken</span>{/if}
+  {/snippet}
+</DetailHeader>
+
+{#if error}<p class="error" style="padding: var(--s-3) var(--s-7)">{error}</p>{/if}
+
+<div class="page-scroll">
+  {#if list && list.length === 0}
+    <p class="empty">
+      No journeys yet. They're found from photos with a location: times you went somewhere
+      and came back (or stayed). Once there are photos from home over a few weeks and from
+      somewhere else, they'll show up here.
+    </p>
+  {/if}
+  {#each years as y (y.year)}
+    <section>
+      <h2>{y.year}</h2>
+      <div class="cards">
+        {#each y.items as j (j.id)}
+          <a class="card" href="#/journey?id={encodeURIComponent(j.id)}">
+            <div
+              class="cover"
+              use:thumbnailOnVisible={{
+                id: j.cover_photo_id ?? 0,
+                thumbnailPath: j.cover_thumbnail_path,
+                mediaType: "photo",
+                onReady: (path) => { if (j.cover_photo_id) covers = { ...covers, [j.cover_photo_id]: path }; },
+              }}
+            >
+              {#if j.cover_photo_id && (covers[j.cover_photo_id] ?? j.cover_thumbnail_path)}
+                <img src={thumbUrl(libraryStore.driveRoot, covers[j.cover_photo_id] ?? j.cover_thumbnail_path) ?? ""} alt="" loading="lazy" />
+              {/if}
+              {#if j.sketch.length >= 2}
+                <svg class="sketch" viewBox="0 0 100 100" aria-hidden="true">
+                  <path d={sketch(j)} />
+                </svg>
+              {/if}
+            </div>
+            <div class="text">
+              <h3>{j.title}</h3>
+              <p class="dates">{journeyDates(j.start, j.end)}{#if kindLabel[j.kind]} · {kindLabel[j.kind]}{/if}</p>
+              <p class="facts">
+                {countOf(j.days, "day")} · {distanceLabel(j.km)}{#if j.highest_m != null && j.highest_m >= 1000} · up to {altitudeLabel(j.highest_m)}{/if}
+              </p>
+            </div>
+          </a>
+        {/each}
+      </div>
+    </section>
+  {/each}
+</div>
+
+<style>
+  .page-scroll { flex: 1; overflow-y: auto; padding: var(--s-4) var(--s-7) var(--s-8); }
+  section + section { margin-top: var(--s-6); }
+  h2 { font-size: 1rem; font-weight: 600; margin: 0 0 var(--s-3); color: var(--ink-2); }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--s-4);
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    overflow: hidden;
+    background: var(--bg-paper);
+    color: inherit;
+    text-decoration: none;
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+  .card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12); }
+  .cover { position: relative; aspect-ratio: 16 / 10; background: var(--bg-sunk, #e9e4da); }
+  .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .sketch {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 64px;
+    height: 64px;
+    padding: 4px;
+    border-radius: 6px;
+    background: rgba(255, 250, 240, 0.88);
+  }
+  .sketch path {
+    fill: none;
+    stroke: #c2562f;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .text { padding: var(--s-3) var(--s-4) var(--s-4); }
+  h3 { margin: 0; font-size: 0.98rem; line-height: 1.3; }
+  .dates, .facts { margin: 4px 0 0; font-size: 0.8rem; color: var(--ink-3); }
+  .empty { max-width: 46ch; color: var(--ink-2); line-height: 1.5; }
+</style>

@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Journeys: relive a trip on the map. **Map → Journeys** lists the trips
+  found in your photos, from where and when they were taken (not place
+  names, so mountain valleys and empty coasts count too). Open one to see
+  the route beside the photos, day by day: scroll and the map follows, or
+  press Relive to move along it. Where the land rises it opens in 3D, with
+  a height strip and the highest point in metres and feet. Home can move
+  (after a move, or living away from family), trips can be one-way, and
+  days without location stay in the trip, placed between the photos
+  around them. Albums and memories that are mostly one trip have a Relive
+  button. 3D uses public elevation tiles, fetched once per area and kept
+  in the map cache; offline or on slow graphics the map stays flat.
 - Smriti learns what you treasure, without asking: from the photos you
   favourite, share and come back to, and the ones you throw away. Memories
   then pick photos, covers and their order closer to your taste, and so do
@@ -78,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- Trip suggestions no longer split a trip in two where photos have
+  coordinates but no town name nearby (mountain roads, open country), and
+  no longer treat years of life in a new city as one long trip.
 
 - Security: serde_json updated to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
 

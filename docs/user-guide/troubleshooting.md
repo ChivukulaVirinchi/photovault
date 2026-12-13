@@ -60,6 +60,12 @@ tile" placeholders.
 3. **OSM rate-limiting.** Excessive panning in a short window may
    trigger temporary throttling. Wait a few minutes.
 
+**A journey shows flat instead of in 3D.** Elevation for 3D comes from
+`s3.amazonaws.com` the first time an area is shown; offline, the map stays
+flat with a note saying so. On a computer whose graphics can't draw 3D
+smoothly, Smriti switches to the flat map by itself. The **3D** button
+turns it back on.
+
 ## Photos aren't showing up after I added them
 
 **Symptom:** New photos copied into the library folder don't appear

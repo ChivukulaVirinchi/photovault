@@ -4,7 +4,8 @@
   import { ignoreShortcut } from "../lib/keys";
   import { onMount, tick } from "svelte";
   import { commandErrorMessage } from "../lib/api";
-  import { memories, trash } from "../lib/api/all";
+  import { journeys, memories, trash } from "../lib/api/all";
+  import RouteIcon from "lucide-svelte/icons/route";
   import { toasts } from "../lib/stores/toast.svelte";
   import { libraryStore } from "../lib/stores/library.svelte";
   import { browseContext } from "../lib/stores/browseContext.svelte";
@@ -36,6 +37,15 @@
   let card = $state<MemoryCard | null>(null);
   let photos = $state<PhotoSummaryDto[]>([]);
   let savedAlbumId = $state<number | null>(null);
+  // The journey this memory is mostly from, to relive on the map.
+  let journeyId = $state<string | null>(null);
+  let journeyLookup = 0;
+  $effect(() => {
+    const ids = photos.map((p) => p.id);
+    const seq = ++journeyLookup;
+    if (ids.length < 5) { journeyId = null; return; }
+    journeys.forPhotos(ids).then((j) => { if (seq === journeyLookup) journeyId = j; }).catch(() => {});
+  });
   let error = $state<string | null>(null);
   let showAddDialog = $state(false);
   let scrollEl = $state<HTMLDivElement | undefined>(undefined);
@@ -262,6 +272,12 @@
       <button class="ghost icon-action" onclick={hideMemory} disabled={actionBusy} title="Hide this memory" aria-label="Hide this memory">
         <EyeOff size={15} strokeWidth={2} />
       </button>
+      {#if journeyId}
+        <a class="relive" href="#/journey?id={encodeURIComponent(journeyId)}" title="Relive this trip on the map">
+          <RouteIcon size={14} strokeWidth={2} />
+          Relive
+        </a>
+      {/if}
       <button class="ghost with-icon" onclick={startMemorySlideshow} disabled={photos.length === 0} title="Play as a slideshow">
         <Play size={14} strokeWidth={2} />
         Play
@@ -414,4 +430,16 @@
     box-shadow: 0 2px 6px rgba(0,0,0,0.4);
     pointer-events: none;
   }
+  .relive {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 0.88rem;
+  }
+  .relive:hover { border-color: var(--accent); color: var(--accent); }
 </style>

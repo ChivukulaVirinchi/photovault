@@ -757,6 +757,19 @@ use their poster thumbnail, so thumbnail generation must have run first.
 | `memories.hide` | `{ memory_id: String }` | `String` | hides the moment (a day, month, year, person or place story) for good; returns the key `unhide` takes |
 | `memories.unhide` | `{ hide_key: String }` | `()` | undoes `hide` |
 
+#### `journeys` — trips found from where and when photos were taken
+
+| Command | Args | Returns |
+|---|---|---|
+| `journeys.list` | `{}` | `Vec<JourneySummary>` | every journey, newest first: title, dates, days, km, highest point, cover, a sketch of the route and its bounds |
+| `journeys.get` | `{ id: String }` | `JourneyDto` | one journey's route: stops, segments (track / unknown / flight), every photo placed (estimated where it has no location), day chapters, stats and the named people in it |
+| `journeys.for_photos` | `{ photo_ids: Vec<i64> }` | `Option<String>` | the journey at least 60% of these photos (and 5 or more) belong to, for a Relive button on an album or memory |
+
+Journeys are found once per library state on a connection of their own and
+kept until photos are added, removed or located, or the home set in
+Settings changes. Journey ids stay the same while a journey's first photo
+does.
+
 `memories.surprise` selects at most 36 photos from up to 12 days, with
 older days favored and up to three distinct photos per day. An album ID
 limits the scope (-1 selects Favorites); null uses the library. Up to

@@ -47,6 +47,7 @@
     if (path === "/bursts"     && current === "/burst")     return true;
     if (path === "/memories"   && current === "/memory")    return true;
     if (path === "/timeline"   && current === "/photo")     return true;
+    if (path === "/map" && (current === "/journeys" || current === "/journey")) return true;
     return false;
   }
 

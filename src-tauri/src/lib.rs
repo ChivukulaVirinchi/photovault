@@ -169,6 +169,9 @@ pub fn run() {
             commands::memories::memories_detail,
             commands::memories::memories_save_as_album,
             commands::memories::memories_hide,
+            commands::journeys::journeys_list,
+            commands::journeys::journeys_get,
+            commands::journeys::journeys_for_photos,
             commands::memories::memories_unhide,
             // duplicates
             commands::duplicates::duplicates_list,

@@ -13,6 +13,7 @@ pub mod duplicates;
 pub mod geocoding;
 pub mod health;
 pub mod insights;
+pub mod journeys;
 pub mod library;
 pub mod map;
 pub mod memories;

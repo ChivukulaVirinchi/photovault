@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use rusqlite::{params, Connection};
 
 use crate::db::album_suggestion_repo::AlbumSuggestionRepo;
@@ -374,172 +374,26 @@ pub fn detect_home_city(
 // Trip detection
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct TripPhoto {
-    id: i64,
-    city: String,
-    country: String,
-    date: NaiveDate,
-    people: HashSet<i64>,
-}
-
-#[derive(Debug, Default)]
-struct TripSpan {
-    start: Option<NaiveDate>,
-    end: Option<NaiveDate>,
-    located_photo_ids: Vec<i64>,
-    stops: Vec<(String, String)>,
-    people: HashSet<i64>,
-}
-
-impl TripSpan {
-    fn push(&mut self, photo: &TripPhoto) {
-        self.start.get_or_insert(photo.date);
-        self.end = Some(photo.date);
-        self.located_photo_ids.push(photo.id);
-        self.people.extend(photo.people.iter().copied());
-        let stop = (photo.city.clone(), photo.country.clone());
-        if self.stops.last() != Some(&stop) {
-            self.stops.push(stop);
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.located_photo_ids.is_empty()
-    }
-}
-
-/// Fewest distinct weeks with photos for a city to count as that year's home.
-const HOME_YEAR_MIN_WEEKS: i64 = 6;
-
-/// For each year, the city with the most distinct weeks of photos, when it
-/// has at least [`HOME_YEAR_MIN_WEEKS`], with its centre.
-/// A city (with its country) and its centre, when known.
-type HomePlace = ((String, String), Option<(f64, f64)>);
-
-fn home_by_year(conn: &Connection) -> HashMap<i32, HomePlace> {
-    let mut out = HashMap::new();
-    let Ok(mut stmt) = conn.prepare(
-        r#"SELECT CAST(substr(date_taken, 1, 4) AS INTEGER) AS year,
-                  location_city, COALESCE(location_country, ''),
-                  COUNT(DISTINCT strftime('%Y-%W', date_taken)) AS weeks,
-                  AVG(gps_latitude), AVG(gps_longitude)
-             FROM photos
-            WHERE is_trashed = FALSE
-              AND location_city IS NOT NULL AND location_city != ''
-              AND date_taken IS NOT NULL
-            GROUP BY year, location_city, COALESCE(location_country, '')
-            ORDER BY year, weeks DESC"#,
-    ) else {
-        return out;
-    };
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, Option<i32>>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, Option<f64>>(4)?,
-            r.get::<_, Option<f64>>(5)?,
-        ))
-    });
-    let Ok(rows) = rows else { return out };
-    for (year, city, country, weeks, lat, lng) in rows.flatten() {
-        let Some(year) = year else { continue };
-        if weeks < HOME_YEAR_MIN_WEEKS || out.contains_key(&year) {
-            continue;
-        }
-        out.insert(year, ((city, country), lat.zip(lng)));
-    }
-    out
-}
-
-/// Detect complete journeys rather than independent city visits.
+/// Trips to suggest as albums: the journeys found from where and when
+/// photos were taken ([`crate::services::journeys`]), the longer ones.
 ///
-/// A trip starts when the timeline leaves the inferred home city and ends on a
-/// return home or a long gap. A short quiet stretch may remain connected when
-/// the same people appear on both sides. City changes inside that interval
-/// become ordered stops, so a two-week Jaipur -> Jodhpur -> Udaipur journey is
-/// proposed as one album. Once the dated envelope is known, photos without GPS
-/// are included as well.
+/// `home` is home as named in titles; it also counts as home throughout
+/// (with the homes found from the photos), as when it's set in Settings.
 pub fn detect_trips(
     conn: &Connection,
     home: Option<&(String, String, f64, f64)>,
 ) -> Vec<DetectedSuggestion> {
-    let rows: Vec<TripPhoto> = {
-        let mut stmt = match conn.prepare(
-            r#"SELECT p.id, p.location_city, COALESCE(p.location_country,''), p.date_taken,
-                      (SELECT GROUP_CONCAT(DISTINCT f.cluster_id)
-                       FROM faces f
-                       WHERE f.photo_id = p.id AND f.cluster_id IS NOT NULL)
-               FROM photos p
-               WHERE p.location_city IS NOT NULL AND p.location_city != ''
-                 AND p.date_taken IS NOT NULL
-                 AND p.is_trashed = FALSE
-               ORDER BY p.date_taken, p.id"#,
-        ) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .and_then(|iter| iter.collect::<rusqlite::Result<Vec<_>>>())
-        .unwrap_or_else(|e| {
-            tracing::warn!("album trip detection skipped: failed reading city rows: {e}");
-            Vec::new()
-        })
-        .into_iter()
-        .filter_map(|(id, city, country, raw_date, people_csv)| {
-            Some(TripPhoto {
-                id,
-                city,
-                country,
-                date: parse_date_prefix(&raw_date)?,
-                people: people_csv
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter_map(|value| value.parse().ok())
-                    .collect(),
-            })
-        })
-        .collect()
-    };
+    trips_from(conn, home, home.map(|h| (h.2, h.3)))
+}
 
-    if rows.is_empty() {
-        return Vec::new();
-    }
-
-    let city_centroids: HashMap<(String, String), (f64, f64)> = {
-        let mut stmt = match conn.prepare(
-            r#"SELECT location_city, COALESCE(location_country,''), AVG(gps_latitude), AVG(gps_longitude)
-                   FROM photos
-                   WHERE location_city IS NOT NULL AND gps_latitude IS NOT NULL AND is_trashed = FALSE
-                   GROUP BY location_city, COALESCE(location_country,'')"#,
-        ) {
-            Ok(stmt) => stmt,
-            Err(_) => return Vec::new(),
-        };
-        stmt.query_map([], |row| {
-            Ok((
-                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                (row.get::<_, f64>(2)?, row.get::<_, f64>(3)?),
-            ))
-        })
-        .and_then(|iter| iter.collect::<rusqlite::Result<HashMap<_, _>>>())
-        .unwrap_or_else(|e| {
-            tracing::warn!("album trip detection skipped: failed reading city centroid rows: {e}");
-            HashMap::new()
-        })
-    };
-
+/// As [`detect_trips`], with home for titles and the home that holds
+/// throughout given apart (a home only guessed from the photos names
+/// titles but doesn't stay home after a move).
+fn trips_from(
+    conn: &Connection,
+    home: Option<&(String, String, f64, f64)>,
+    set_home: Option<(f64, f64)>,
+) -> Vec<DetectedSuggestion> {
     let album_photo_set: HashSet<i64> = {
         match conn.prepare("SELECT DISTINCT photo_id FROM album_photos") {
             Ok(mut stmt) => stmt
@@ -554,96 +408,14 @@ pub fn detect_trips(
             Err(_) => HashSet::new(),
         }
     };
-
-    let inferred_home: Option<(String, String)> = if home.is_none() {
-        conn.query_row(
-            r#"SELECT location_city, COALESCE(location_country, '')
-               FROM photos
-               WHERE is_trashed = FALSE
-                 AND location_city IS NOT NULL AND location_city != ''
-                 AND date_taken IS NOT NULL
-               GROUP BY location_city, COALESCE(location_country, '')
-               ORDER BY COUNT(DISTINCT strftime('%Y-%W', date_taken)) DESC
-               LIMIT 1"#,
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .ok()
-    } else {
-        None
-    };
-    let home_place = home.map(|h| (h.0.as_str(), h.1.as_str())).or_else(|| {
-        inferred_home
-            .as_ref()
-            .map(|(city, country)| (city.as_str(), country.as_str()))
-    });
-    let home_coords = home.map(|h| (h.2, h.3));
-    // Where home was each year. People move: one home for the whole
-    // library made years of everyday life in a new city read as trips
-    // ("Time away in Jabalpur" while living there). A home chosen in
-    // Settings stays home throughout; the city lived in each year is home
-    // that year as well.
-    let yearly_home = home_by_year(conn);
-    let is_home = |photo: &TripPhoto| {
-        if home_place == Some((photo.city.as_str(), photo.country.as_str())) {
-            return true;
-        }
-        if let Some((place, centre)) = yearly_home.get(&photo.date.year()) {
-            if (place.0.as_str(), place.1.as_str()) == (photo.city.as_str(), photo.country.as_str())
-            {
-                return true;
-            }
-            let here = (photo.city.clone(), photo.country.clone());
-            if let (Some((hlat, hlng)), Some((clat, clng))) = (centre, city_centroids.get(&here)) {
-                if haversine_km(*hlat, *hlng, *clat, *clng) < 50.0 {
-                    return true;
-                }
-            }
-        }
-        let place = (photo.city.clone(), photo.country.clone());
-        matches!(
-            (home_coords, city_centroids.get(&place)),
-            (Some((hlat, hlng)), Some((clat, clng)))
-                if haversine_km(hlat, hlng, *clat, *clng) < 50.0
-        )
-    };
-
-    let mut spans = Vec::new();
-    let mut current = TripSpan::default();
-    for photo in &rows {
-        if is_home(photo) {
-            if !current.is_empty() {
-                spans.push(std::mem::take(&mut current));
-            }
-            continue;
-        }
-        if let Some(end) = current.end {
-            let gap = (photo.date - end).num_days();
-            let people_continue = !photo.people.is_disjoint(&current.people);
-            if gap > 10 || (gap > 4 && !people_continue) {
-                spans.push(std::mem::take(&mut current));
-            }
-        }
-        current.push(photo);
-    }
-    if !current.is_empty() {
-        spans.push(current);
-    }
+    let home_place = home.map(|h| (h.0.as_str(), h.1.as_str()));
 
     let mut suggestions = Vec::new();
-    for span in spans {
-        let (Some(start), Some(end)) = (span.start, span.end) else {
-            continue;
-        };
-        let duration_days = (end - start).num_days() + 1;
-        if duration_days < 3 {
+    for journey in crate::services::journeys::find_with_home(conn, set_home) {
+        if journey.days < 3 {
             continue;
         }
-
-        let mut photo_ids = photos_in_date_envelope(conn, start, end);
-        if photo_ids.is_empty() {
-            photo_ids = span.located_photo_ids;
-        }
+        let mut photo_ids = journey.photo_ids;
         photo_ids.sort_unstable();
         photo_ids.dedup();
         if photo_ids.len() < 15 {
@@ -678,26 +450,6 @@ pub fn detect_trips(
     }
 
     suggestions
-}
-
-fn photos_in_date_envelope(conn: &Connection, start: NaiveDate, end: NaiveDate) -> Vec<i64> {
-    let end_exclusive = end.succ_opt().unwrap_or(end).format("%Y-%m-%d").to_string();
-    let mut stmt = match conn.prepare(
-        r#"SELECT id
-           FROM photos
-           WHERE is_trashed = FALSE
-             AND date_taken >= ?1 AND date_taken < ?2
-           ORDER BY date_taken, id"#,
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return Vec::new(),
-    };
-    stmt.query_map(
-        params![start.format("%Y-%m-%d").to_string(), end_exclusive],
-        |row| row.get(0),
-    )
-    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-    .unwrap_or_default()
 }
 
 fn curate_story_photos(conn: &Connection, photo_ids: &[i64]) -> Vec<i64> {
@@ -1098,7 +850,11 @@ pub fn detect_suggestions_with_diagnostics_cancel(
 
     let home = detect_home_city(conn, home_city_override);
     diag.home_city = home.as_ref().map(|h| h.0.clone());
-    let trips = detect_trips(conn, home.as_ref());
+    let set_home = home
+        .as_ref()
+        .filter(|_| home_city_override.is_some_and(|c| !c.trim().is_empty()))
+        .map(|h| (h.2, h.3));
+    let trips = trips_from(conn, home.as_ref(), set_home);
     diag.trip_candidates_passed = trips.len();
 
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {

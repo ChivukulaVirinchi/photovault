@@ -39,6 +39,7 @@
   import AssetSetup from "../lib/components/AssetSetup.svelte";
   import X from "lucide-svelte/icons/x";
   import ZoomIn from "lucide-svelte/icons/zoom-in";
+  import RouteIcon from "lucide-svelte/icons/route";
   import type { MapPin } from "../lib/api/all";
   import type { PhotoSummaryDto } from "../lib/api/types";
 
@@ -667,6 +668,10 @@
   </span>
   {#if loading}<span class="loading mono">⋯</span>{/if}
   <button class="ghost" onclick={fitToContent}>Reset</button>
+  <a class="journeys-link" href="#/journeys" title="Trips found in your photos, to relive on the map">
+    <RouteIcon size={14} strokeWidth={2} />
+    Journeys
+  </a>
 </PageHeader>
 <AssetSetup feature="places" />
 
@@ -1030,4 +1035,16 @@
   :global(.maplibregl-ctrl-attrib-button) {
     background-color: transparent !important;
   }
+  .journeys-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 0.88rem;
+  }
+  .journeys-link:hover { border-color: var(--accent); color: var(--accent); }
 </style>

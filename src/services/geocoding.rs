@@ -11,6 +11,14 @@ pub struct GeocodingResult {
     pub country: String,
 }
 
+/// The nearest named place to a spot, and how far it is.
+#[derive(Debug, Clone)]
+pub struct NearPlace {
+    pub name: String,
+    pub country: String,
+    pub km: f64,
+}
+
 /// Offline geocoding service using GeoNames data.
 pub struct GeocodingService {
     conn: Connection,
@@ -50,6 +58,25 @@ impl GeocodingService {
             .or_else(|| self.search_bounding_box(lat, lon, 2.0))
     }
 
+    /// A name for any spot, for a journey's stops: the recognisable city
+    /// when one is close, else the nearest town or village of any size
+    /// (mountain valleys and coasts are far from any big city), with how
+    /// far it is. `None` only where nothing is within `max_km`.
+    pub fn nearest_place(&self, lat: f64, lon: f64, max_km: f64) -> Option<NearPlace> {
+        if !Self::is_valid_coordinate(lat, lon) {
+            return None;
+        }
+        const CITY_KM: f64 = 25.0;
+        let deg = |km: f64| km / 111.0;
+        self.search(lat, lon, deg(CITY_KM), 100_000, CITY_KM, true)
+            .or_else(|| self.search(lat, lon, deg(max_km), 0, max_km, false))
+            .map(|(r, km)| NearPlace {
+                name: r.city,
+                country: r.country,
+                km,
+            })
+    }
+
     /// Priority bucket for a GeoNames `feature_code`. Lower number =
     /// better match. We strongly prefer admin-seat codes (state/
     /// district / sub-district HQs) over plain "PPL" entries, because
@@ -72,6 +99,29 @@ impl GeocodingService {
     }
 
     fn search_bounding_box(&self, lat: f64, lon: f64, radius_deg: f64) -> Option<GeocodingResult> {
+        self.search(
+            lat,
+            lon,
+            radius_deg,
+            100_000,
+            Self::MAX_CITY_DISTANCE_KM,
+            true,
+        )
+        .map(|(r, _)| r)
+    }
+
+    /// The best place in a box around (lat, lon) with at least
+    /// `min_population`, within `max_km`: ranked by kind of place first
+    /// when `by_kind` (admin seats over suburbs), else simply the nearest.
+    fn search(
+        &self,
+        lat: f64,
+        lon: f64,
+        radius_deg: f64,
+        min_population: i64,
+        max_km: f64,
+        by_kind: bool,
+    ) -> Option<(GeocodingResult, f64)> {
         let min_lat = (lat - radius_deg).max(-90.0);
         let max_lat = (lat + radius_deg).min(90.0);
         let lon_ranges = longitude_ranges(lon, radius_deg);
@@ -99,23 +149,27 @@ impl GeocodingService {
                 FROM cities
                 WHERE latitude BETWEEN ?1 AND ?2
                   AND longitude BETWEEN ?3 AND ?4
-                  AND population >= 100000
-                LIMIT 200
+                  AND population >= ?5
+                ORDER BY population DESC
+                LIMIT 400
                 "#,
                 )
                 .ok()?;
 
             let mut rows = stmt
-                .query_map(params![min_lat, max_lat, min_lon, max_lon], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                })
+                .query_map(
+                    params![min_lat, max_lat, min_lon, max_lon, min_population],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
                 .ok()?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .ok()?;
@@ -129,10 +183,14 @@ impl GeocodingService {
 
         for (city_name, country_name, _country_code, city_lat, city_lon, feature_code) in cities {
             let distance = Self::haversine_distance(lat, lon, city_lat, city_lon);
-            if distance > Self::MAX_CITY_DISTANCE_KM {
+            if distance > max_km {
                 continue;
             }
-            let priority = Self::feature_priority(&feature_code);
+            let priority = if by_kind {
+                Self::feature_priority(&feature_code)
+            } else {
+                0
+            };
             let candidate = GeocodingResult {
                 city: city_name,
                 country: country_name,
@@ -146,7 +204,7 @@ impl GeocodingService {
             }
         }
 
-        best.map(|(r, _, _)| r)
+        best.map(|(r, _, d)| (r, d))
     }
 
     fn haversine_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
