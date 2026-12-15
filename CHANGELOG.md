@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-15
+
+In short: relive your trips on the map, an Assistant that runs on your own
+computer, memories that play as stories, people found far more reliably and
+every correction undoable, and half the download for photo search.
+
 ### Added
+- The Assistant can run on this computer: ask for photos, albums and cleanups
+  in your own words, and follow up ("only from 2021"). Nothing you type leaves
+  the computer. An optional download of about 540 MB; an online service with
+  your own key still works.
+- Memories play as stories, with chapters, soft music you can turn off, and
+  titles written on your computer from what the photos show. New kinds:
+  birthdays, your year, and two people through the years.
+- Clean up finds screenshots, documents, forwards and accidental shots.
+  Favourites, album photos and photos of people you named are never proposed.
+- Smriti reopens your last library when it starts.
 - Journeys: relive a trip on the map. **Map → Journeys** lists the trips
   found in your photos, from where and when they were taken (not place
   names, so mountain valleys and empty coasts count too). Open one to see
@@ -117,18 +133,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plainly.
 
 ### Fixed
+- Duplicates: look-alikes are judged properly, so unrelated photos no longer
+  end up in one big group. Old groups you hadn't reviewed are made again.
+- Memories open in about a second on a large library, and no longer hold up
+  the rest of the app.
+- Videos in Trash show their name and a preview instead of a blank square.
+- Google Takeout: an edited copy takes its original's date and place.
 - Trip suggestions no longer split a trip in two where photos have
   coordinates but no town name nearby (mountain roads, open country), and
   no longer treat years of life in a new city as one long trip.
-
 - A photo changed outside Smriti (edited, cropped, turned, or only given a
   new caption) keeps its people. Its faces used to be thrown away, with
   every name you had confirmed, face you had added and "Not a face". They
   are now matched to the changed photo by place and likeness; only faces no
   longer in it go. (#37)
-
 - Security: serde_json updated to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
-
 - Faces the corrected re-scan didn't find again kept a reading from the old
   face alignment, in which different people look alike; they gathered into
   one "person" holding dozens of people. Each is now found again in its own
@@ -149,7 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   someone you named joins them even when an unnamed group you once kept
   together looks like them as well.
 - "Me" and "myself" in Search and the Assistant mean the person you marked
-  as you: "photos of me with Raaga". "Show me ..." is still just asking.
+  as you: "photos of me with Dad". "Show me ..." is still just asking.
 - People you merge can be separated again at any time, not only while
   the Undo button is showing: the person's More menu lists each merge.
 - The Assistant no longer mixes up people whose names sit inside each

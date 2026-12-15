@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/ChivukulaVirinchi/photovault/releases/latest">
-      <img src="https://img.shields.io/github/v/release/ChivukulaVirinchi/photovault?display_name=tag&include_prereleases&label=release" alt="Release">
+      <img src="https://img.shields.io/github/v/release/ChivukulaVirinchi/photovault?display_name=tag&label=release" alt="Release">
     </a>
     <a href="https://github.com/ChivukulaVirinchi/photovault/actions/workflows/ci.yml">
       <img src="https://img.shields.io/github/actions/workflow/status/ChivukulaVirinchi/photovault/ci.yml?branch=master&label=CI" alt="CI">
@@ -24,7 +24,7 @@
       <img src="https://img.shields.io/badge/license-Apache--2.0-466996" alt="Apache 2.0">
     </a>
     <a href="https://github.com/ChivukulaVirinchi/photovault/releases/latest">
-      <img src="https://img.shields.io/github/downloads/ChivukulaVirinchi/photovault/total?label=downloads&color=466996" alt="Downloads">
+      <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fchivukulavirinchi.github.io%2Fphotovault%2Fdownloads.json" alt="Installer downloads">
     </a>
     <a href="https://github.com/ChivukulaVirinchi/photovault/stargazers">
       <img src="https://img.shields.io/github/stars/ChivukulaVirinchi/photovault?style=flat&color=466996" alt="Stars">
@@ -75,6 +75,7 @@ on your drive, in their folders, exactly as you left them.
 |---|---|
 | **Bring 200,000 photos in.** Point Smriti at a folder or drive. It indexes in place — never copies, never moves your originals. | **Name a face once.** On-device face recognition groups every photo of that person across your whole library. No cloud round-trip. |
 | **See where you've actually been.** Every geotagged photo plotted on a map. Click a cluster to drill into a place. Tile cache lives on your drive. | **Find that photo of grandma in 2018.** Unified search across people, albums, places, dates. Three filters, one result. Milliseconds on 250K libraries. |
+| **Relive a trip.** Journeys finds your trips and flies you along each one over satellite imagery, stopping at the best photos where they were taken. | **Just ask.** "Photos of Mom in Goa, make it an album." An optional Assistant that can run entirely on your computer, and changes nothing without your say. |
 | **Get reminded, not pestered.** "This day, N years ago" and a few collages made from your photos, waiting when you open the app. Never a notification. | **Cull the obvious junk.** Exact duplicates and bursts, side by side. Keep the best, trash the rest — Trash, not delete, so you can restore if you change your mind. |
 
 ## See it
@@ -236,6 +237,7 @@ machine — ever. No telemetry, no analytics, no "anonymous usage statistics."
    between photos far apart (rounded to about 1 km) go to the OpenStreetMap route service
    (`routing.openstreetmap.de`), once per journey. Off by default.
 2. **Asset pack download** (`github.com/.../releases`, ~285 MB), one-time, opt-in.
+   The on-device Assistant is a separate download (~540 MB), only if you set it up.
 3. **Visual-search models** (`github.com/.../releases`, ~790 MB), part of the
    same opt-in smart-features setup. Text and photo vectors are computed on your
    machine; only the model files are downloaded.

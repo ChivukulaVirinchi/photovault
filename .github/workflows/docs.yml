@@ -8,6 +8,9 @@ on:
       - 'docs/**'
       - 'book.toml'
       - '.github/workflows/docs.yml'
+  # The README's downloads badge reads downloads.json; refresh it weekly.
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 
 # Allow only one concurrent deployment, queueing newer pushes.
@@ -78,6 +81,18 @@ jobs:
           <link rel="canonical" href="./smriti/">
           <p>Redirecting to <a href="./smriti/">smriti crate docs</a>&hellip;</p>
           EOF
+
+      # GitHub's own total also counts model files and checksums.
+      - name: Count installer downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[].assets[] | select(.name | test("\\.(exe|msi|dmg|deb|rpm|AppImage)$")) | .download_count' |
+            jq -sc '{schemaVersion: 1, label: "installer downloads", message: (add // 0 | tostring), color: "466996"}' \
+            > dist/downloads.json
+          cat dist/downloads.json
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
