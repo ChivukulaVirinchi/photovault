@@ -430,7 +430,13 @@ impl Reindexer {
             crate::services::trash::TrashService::trash_photos_tx(&tx, &removed_ids)?;
 
         for (photo_id, path) in &changes.modified {
-            clear_face_derivatives_for_photo(&tx, *photo_id)?;
+            // Who was worked out from this photo no longer holds. Its faces
+            // stay, with every name and decision, until it is looked at
+            // again: an edit, or only a new caption, rarely changes them.
+            tx.execute(
+                "DELETE FROM photo_inferred_identities WHERE photo_id = ?1 OR source_photo_id = ?1",
+                [photo_id],
+            )?;
             let file_facts = fs::metadata(path).ok().and_then(|meta| {
                 let size = i64::try_from(meta.len()).ok()?;
                 let mtime = meta
@@ -453,7 +459,11 @@ impl Reindexer {
                         metadata_extracted = FALSE,
                         thumbnailed = FALSE,
                         thumbnail_path = NULL,
-                        faces_processed = FALSE,
+                        faces_processed = EXISTS (SELECT 1 FROM faces WHERE photo_id = ?1),
+                        face_rescan = CASE
+                            WHEN NOT EXISTS (SELECT 1 FROM faces WHERE photo_id = ?1) THEN 0
+                            WHEN face_rescan = 1 THEN 1
+                            ELSE 2 END,
                         face_attempts = 0,
                         phash = NULL,
                         content_hash = NULL,
@@ -595,40 +605,6 @@ fn content_may_have_changed(
         return false;
     }
     !(delta % 900 == 0 && delta <= 14 * 3600)
-}
-
-fn clear_face_derivatives_for_photo(
-    tx: &rusqlite::Transaction<'_>,
-    photo_id: i64,
-) -> SqliteResult<()> {
-    let face_ids = {
-        let mut stmt = tx.prepare("SELECT id FROM faces WHERE photo_id = ?1")?;
-        let rows = stmt.query_map(params![photo_id], |row| row.get::<_, i64>(0))?;
-        rows.collect::<SqliteResult<Vec<_>>>()?
-    };
-
-    for face_id in face_ids {
-        tx.execute(
-            "DELETE FROM face_review_queue WHERE face_id = ?1",
-            params![face_id],
-        )?;
-        tx.execute(
-            "DELETE FROM face_negatives WHERE face_id = ?1",
-            params![face_id],
-        )?;
-        tx.execute(
-            "DELETE FROM person_gallery_embeddings WHERE face_id = ?1",
-            params![face_id],
-        )?;
-        tx.execute("DELETE FROM faces WHERE id = ?1", params![face_id])?;
-    }
-
-    tx.execute(
-        "DELETE FROM photo_inferred_identities WHERE photo_id = ?1 OR source_photo_id = ?1",
-        params![photo_id],
-    )?;
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -788,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_modified_files_resets_stale_processing_state() {
+    fn apply_modified_files_looks_again_but_keeps_faces() {
         let temp = tempdir().unwrap();
         let changed_path = temp.path().join("changed.jpg");
         fs::write(&changed_path, vec![0xCDu8; 12_000]).unwrap();
@@ -832,7 +808,7 @@ mod tests {
                 id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
                 embedding, cluster_id, confidence, user_confirmed
              )
-             VALUES (100, 1, 0.1, 0.1, 0.2, 0.2, zeroblob(16), 10, 0.99, 0)",
+             VALUES (100, 1, 0.1, 0.1, 0.2, 0.2, zeroblob(16), 10, 0.99, 1)",
             [],
         )
         .unwrap();
@@ -902,7 +878,7 @@ mod tests {
             (
                 false,
                 false,
-                false,
+                true,
                 None,
                 meta.len() as i64,
                 mtime,
@@ -910,28 +886,32 @@ mod tests {
             )
         );
 
-        for table in [
-            "faces",
-            "face_review_queue",
-            "face_negatives",
-            "person_gallery_embeddings",
-            "photo_inferred_identities",
-        ] {
-            let count: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(count, 0, "{table} should be cleared");
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        for table in ["faces", "face_negatives", "person_gallery_embeddings"] {
+            let kept = count(&format!("SELECT COUNT(*) FROM {table}"));
+            assert_eq!(kept, 1, "{table} should be kept");
         }
-        let cluster_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM face_clusters WHERE id = 10",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(cluster_count, 0, "empty stale cluster should be pruned");
+        assert_eq!(
+            count("SELECT user_confirmed FROM faces WHERE cluster_id = 10"),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM photo_inferred_identities"), 0);
+        assert_eq!(
+            count("SELECT face_rescan FROM photos WHERE id = 1"),
+            2,
+            "its faces are looked at again"
+        );
+
+        // With no faces to keep, it is simply a photo still to be read.
+        let changes = IndexChanges {
+            modified: vec![(2, changed_path)],
+            ..IndexChanges::default()
+        };
+        Reindexer::new().apply_changes(&conn, &changes).unwrap();
+        assert_eq!(
+            count("SELECT faces_processed * 10 + face_rescan FROM photos WHERE id = 2"),
+            0
+        );
     }
 
     #[test]

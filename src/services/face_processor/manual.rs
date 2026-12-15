@@ -24,8 +24,16 @@ use crate::ml::{EmbedderConfig, FaceDetector, FaceEmbedder, FaceEmbedding, OnnxR
 const MANUAL_MIN_SCORE: f32 = 0.15;
 
 /// A face to find again: (photo, its path, orientation, is a video, face,
-/// box).
-type Pending = (i64, String, i32, bool, i64, (f32, f32, f32, f32));
+/// box, its old reading if the photo's file changed).
+type Pending = (
+    i64,
+    String,
+    i32,
+    bool,
+    i64,
+    (f32, f32, f32, f32),
+    Option<FaceEmbedding>,
+);
 
 /// Overlap at which a face found again is the same face as one the
 /// re-scan added beside it.
@@ -273,7 +281,10 @@ impl FaceProcessor {
     /// and read it the way every other face is read. Where the re-scan
     /// already added the same face anew, the old one (with whatever the
     /// user decided about it) stays and the new copy goes. A face that
-    /// can't be found again is kept but counted as unreadable. Returns how
+    /// can't be found again is kept but counted as unreadable.
+    ///
+    /// In a photo whose file changed, what is in the box now may be someone
+    /// else, or nothing: a face that isn't there any more goes. Returns how
     /// many were read again.
     pub fn realign_faces(
         conn: &Connection,
@@ -285,9 +296,10 @@ impl FaceProcessor {
         let pending: Vec<Pending> = {
             let mut stmt = conn.prepare(
                 "SELECT p.id, p.file_path, COALESCE(p.orientation, 1), p.media_type = 'video',
-                        f.id, f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height
+                        f.id, f.bbox_x, f.bbox_y, f.bbox_width, f.bbox_height,
+                        CASE f.realign WHEN 2 THEN f.embedding END
                    FROM faces f JOIN photos p ON p.id = f.photo_id
-                  WHERE f.realign = 1
+                  WHERE f.realign > 0
                   ORDER BY p.id",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -298,6 +310,8 @@ impl FaceProcessor {
                     r.get::<_, Option<bool>>(3)?.unwrap_or(false),
                     r.get(4)?,
                     (r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?),
+                    r.get::<_, Option<Vec<u8>>>(9)?
+                        .and_then(|b| FaceEmbedding::from_bytes(&b)),
                 ))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -316,18 +330,19 @@ impl FaceProcessor {
             let end = i + pending[i..].iter().take_while(|p| p.0 == photo).count();
             let group = &pending[i..end];
             i = end;
-            let (_, relative, orientation, video, _, _) = &group[0];
+            let (_, relative, orientation, video, ..) = &group[0];
             // Decoded and read before the write lock is taken.
             let image = (!*video)
                 .then(|| crate::services::path_util::safe_join_relative(drive_path, relative).ok())
                 .flatten()
                 .and_then(|path| crate::services::image_io::open_image(&path).ok())
                 .map(|img| crate::services::image_utils::apply_exif_orientation(img, *orientation));
-            let found: Vec<(i64, Option<Located>)> = group
+            let found: Vec<(i64, &Option<FaceEmbedding>, Option<Located>)> = group
                 .iter()
-                .map(|(_, _, _, _, id, bbox)| {
+                .map(|(_, _, _, _, id, bbox, before)| {
                     (
                         *id,
+                        before,
                         image
                             .as_ref()
                             .and_then(|img| locate(img, *bbox, &mut detector)),
@@ -336,14 +351,34 @@ impl FaceProcessor {
                 .collect();
             let crops: Vec<image::RgbImage> = found
                 .iter()
-                .filter_map(|(_, l)| l.as_ref().map(|l| l.aligned.clone()))
+                .filter_map(|(_, _, l)| l.as_ref().map(|l| l.aligned.clone()))
                 .collect();
             let mut read = embedder.embed_batch_with_quality(&crops).into_iter();
 
             let tx = conn.unchecked_transaction()?;
-            let mut copies = Vec::new();
-            for (id, located) in &found {
+            // Copies of a face, and faces no longer in the photo.
+            let mut gone = Vec::new();
+            for (id, before, located) in &found {
                 let measured = located.as_ref().and_then(|_| read.next().flatten());
+                if let Some(before) = before {
+                    let missing = match (located, &measured) {
+                        (None, _) => image.is_some(),
+                        (Some(_), Some((now, _))) => {
+                            now.cosine_similarity(before) < super::SAME_FACE_IN_PLACE
+                        }
+                        (Some(_), None) => false,
+                    };
+                    if missing {
+                        gone.push(*id);
+                        continue;
+                    }
+                    if measured.is_none() {
+                        // The photo or the face couldn't be read: no reason
+                        // to doubt what was known.
+                        tx.execute("UPDATE faces SET realign = 0 WHERE id = ?1", [id])?;
+                        continue;
+                    }
+                }
                 let (Some(l), Some((embedding, quality))) = (located, measured) else {
                     // Not found again: keep it, but don't let it vouch for anyone.
                     tx.execute(
@@ -386,7 +421,7 @@ impl FaceProcessor {
                     })?;
                     rows.collect::<rusqlite::Result<_>>()?
                 };
-                copies.extend(
+                gone.extend(
                     others
                         .into_iter()
                         .filter(|(_, b)| iou(*b, l.bbox) >= SAME_FACE_AGAIN)
@@ -399,9 +434,9 @@ impl FaceProcessor {
             }
             tx.commit()?;
             let repo = crate::db::face_repo::FaceRepo::new(conn);
-            for copy in copies {
-                repo.delete_face(copy)?;
-                let _ = std::fs::remove_file(dir.join(format!("{copy}.jpg")));
+            for id in gone {
+                repo.delete_face(id)?;
+                let _ = std::fs::remove_file(dir.join(format!("{id}.jpg")));
             }
         }
         Ok(done)

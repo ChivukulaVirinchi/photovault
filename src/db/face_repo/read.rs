@@ -46,7 +46,7 @@ impl<'a> FaceRepo<'a> {
     pub fn count_pending_face_processing(&self) -> SqliteResult<i64> {
         self.conn.query_row(
             "SELECT COUNT(*) FROM photos
-             WHERE (faces_processed = FALSE OR face_rescan = 1) AND is_trashed = FALSE",
+             WHERE (faces_processed = FALSE OR face_rescan > 0) AND is_trashed = FALSE",
             [],
             |row| row.get(0),
         )
@@ -408,7 +408,7 @@ impl<'a> FaceRepo<'a> {
                 END AS taken_ts,
                 file_hash
             FROM photos
-            WHERE (faces_processed = FALSE OR face_rescan = 1) AND is_trashed = FALSE
+            WHERE (faces_processed = FALSE OR face_rescan > 0) AND is_trashed = FALSE
             ORDER BY date_taken DESC
             "#,
         )?;

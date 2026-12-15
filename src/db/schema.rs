@@ -218,7 +218,7 @@ CREATE TABLE IF NOT EXISTS photos (
     thumbnail_path TEXT,               -- Path to cached thumbnail (relative)
     faces_processed BOOLEAN DEFAULT FALSE,
     face_attempts INTEGER NOT NULL DEFAULT 0, -- failed face-detection runs
-    face_rescan INTEGER NOT NULL DEFAULT 0,   -- 1 = faces found by an older detector; look again, keeping decisions
+    face_rescan INTEGER NOT NULL DEFAULT 0,   -- look again, keeping decisions: 1 = faces found by an older detector, 2 = the file changed
     metadata_extracted BOOLEAN DEFAULT FALSE,
     thumbnailed BOOLEAN DEFAULT FALSE,
     brightness REAL,                   -- Average luma in [0,1], cached from face pipeline
@@ -263,7 +263,7 @@ CREATE TABLE IF NOT EXISTS faces (
 
     -- Interactive feedback: 0=untouched, 1=user confirmed, -1=user rejected from a candidate
     user_confirmed INTEGER DEFAULT 0,
-    realign INTEGER NOT NULL DEFAULT 0, -- 1 = the re-scan didn't find it again; its embedding is from the old alignment
+    realign INTEGER NOT NULL DEFAULT 0, -- the re-scan didn't find it again: 1 = its embedding is from the old alignment, 2 = the file changed
 
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 

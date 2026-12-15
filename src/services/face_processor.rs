@@ -1008,7 +1008,7 @@ impl FaceProcessor {
     ) {
         let pending = conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM faces WHERE realign = 1)",
+                "SELECT EXISTS (SELECT 1 FROM faces WHERE realign > 0)",
                 [],
                 |r| r.get::<_, bool>(0),
             )
@@ -1279,26 +1279,31 @@ fn flush_result_chunk(
         .map_err(|e| format!("Failed to begin chunk transaction: {}", e))?;
 
     for result in chunk {
-        let rescan: bool = tx
+        let rescan: i64 = tx
             .query_row(
-                "SELECT face_rescan = 1 AND faces_processed = TRUE FROM photos WHERE id = ?1",
+                "SELECT face_rescan * faces_processed FROM photos WHERE id = ?1",
                 [result.photo_id],
                 |r| r.get(0),
             )
-            .unwrap_or(false);
-        if rescan {
+            .unwrap_or(0);
+        if rescan > 0 {
             if result.had_error && result.faces.is_empty() {
-                // Couldn't look again: the faces found before stay as they are.
+                // Couldn't look again: the faces found before stay as they
+                // are, and it is tried as often as a new photo.
                 if !was_cancelled {
                     let _ = tx.execute(
-                        "UPDATE photos SET face_rescan = 0 WHERE id = ?1",
-                        [result.photo_id],
+                        "UPDATE photos
+                            SET face_attempts = face_attempts + 1,
+                                face_rescan = CASE WHEN face_attempts + 1 >= ?2
+                                                   THEN 0 ELSE face_rescan END
+                          WHERE id = ?1",
+                        rusqlite::params![result.photo_id, MAX_FACE_ATTEMPTS],
                     );
                     photos_added += 1;
                 }
                 continue;
             }
-            match rescan_photo_faces(&tx, result) {
+            match rescan_photo_faces(&tx, result, rescan == FILE_CHANGED) {
                 Ok((updated, added)) => {
                     crops.extend(updated);
                     faces_added += added.len();
@@ -1413,7 +1418,18 @@ fn flush_result_chunk(
 /// box overlaps the old one this much.
 const RESCAN_SAME_FACE_IOU: f32 = 0.4;
 
-/// Look again at a photo whose faces an older detector found. A face found
+/// `photos.face_rescan` and `faces.realign`: the photo's file changed.
+const FILE_CHANGED: i64 = 2;
+
+/// In a photo whose file changed, a face this like an old one is that face
+/// wherever it is now: the photo may have been cropped or turned.
+const SAME_FACE_MOVED: f32 = 0.6;
+
+/// And one still in its place is the same face if at least this like it.
+const SAME_FACE_IN_PLACE: f32 = 0.3;
+
+/// Look again at a photo whose faces an older detector found, or whose file
+/// `changed` since. A face found
 /// again keeps its row — its person, name and every decision about it —
 /// and only gets the better reading (embedding, quality, sharpness, crop);
 /// one the user said is not a face is left alone. Faces found for the first
@@ -1423,13 +1439,17 @@ const RESCAN_SAME_FACE_IOU: f32 = 0.4;
 fn rescan_photo_faces<'a>(
     tx: &rusqlite::Transaction<'_>,
     result: &'a PhotoFaceResult,
+    changed: bool,
 ) -> rusqlite::Result<(
     Vec<(i64, &'a image::RgbImage)>,
     Vec<(i64, &'a image::RgbImage)>,
 )> {
-    let old: Vec<(i64, (f32, f32, f32, f32), i64)> = {
+    // The old reading, where it compares with the new ones.
+    type Old = (i64, (f32, f32, f32, f32), i64, Option<FaceEmbedding>);
+    let old: Vec<Old> = {
         let mut stmt = tx.prepare(
-            "SELECT id, bbox_x, bbox_y, bbox_width, bbox_height, COALESCE(user_confirmed, 0)
+            "SELECT id, bbox_x, bbox_y, bbox_width, bbox_height, COALESCE(user_confirmed, 0),
+                    embedding, realign
                FROM faces WHERE photo_id = ?1",
         )?;
         let rows = stmt.query_map([result.photo_id], |r| {
@@ -1437,6 +1457,10 @@ fn rescan_photo_faces<'a>(
                 r.get(0)?,
                 (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
                 r.get(5)?,
+                (changed && r.get::<_, i64>(7)? != 1)
+                    .then(|| r.get::<_, Vec<u8>>(6))
+                    .transpose()?
+                    .and_then(|b| FaceEmbedding::from_bytes(&b)),
             ))
         })?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -1444,10 +1468,23 @@ fn rescan_photo_faces<'a>(
     // Best overlaps first, each old and new face used once.
     let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
     for (ni, face) in result.faces.iter().enumerate() {
-        for (oi, (_, bbox, _)) in old.iter().enumerate() {
+        for (oi, (_, bbox, _, reading)) in old.iter().enumerate() {
             let o = manual::iou(face.bbox_normalized, *bbox);
-            if o >= RESCAN_SAME_FACE_IOU {
-                pairs.push((o, ni, oi));
+            let in_place = o >= RESCAN_SAME_FACE_IOU;
+            let (same, score) = match reading {
+                Some(reading) => {
+                    let like = face.embedding.cosine_similarity(reading);
+                    let least = if in_place {
+                        SAME_FACE_IN_PLACE
+                    } else {
+                        SAME_FACE_MOVED
+                    };
+                    (like >= least, o + like)
+                }
+                None => (in_place, o),
+            };
+            if same {
+                pairs.push((score, ni, oi));
             }
         }
     }
@@ -1461,11 +1498,20 @@ fn rescan_photo_faces<'a>(
         }
         new_used[ni] = true;
         old_used[oi] = true;
-        let (id, _, decision) = old[oi];
+        let (id, _, decision, _) = old[oi];
+        let face = &result.faces[ni];
+        if changed {
+            let (x, y, w, h) = face.bbox_normalized;
+            tx.execute(
+                "UPDATE faces SET bbox_x = ?2, bbox_y = ?3, bbox_width = ?4, bbox_height = ?5,
+                        realign = 0
+                  WHERE id = ?1",
+                rusqlite::params![id, x, y, w, h],
+            )?;
+        }
         if decision < 0 {
             continue;
         }
-        let face = &result.faces[ni];
         let bytes = face.embedding.to_bytes();
         tx.execute(
             "UPDATE faces SET embedding = ?2, confidence = ?3, sharpness = ?4, quality = ?5
@@ -1481,10 +1527,15 @@ fn rescan_photo_faces<'a>(
     // An old face the detector didn't find again keeps its old embedding,
     // which doesn't compare with the new ones: find it again in its own box
     // later (`realign_faces`), instead of letting it pull unlike faces
-    // together.
-    for (oi, (id, _, decision)) in old.iter().enumerate() {
-        if !old_used[oi] && *decision >= 0 {
-            tx.execute("UPDATE faces SET realign = 1 WHERE id = ?1", [id])?;
+    // together. In a changed photo it may also be gone: `realign_faces`
+    // finds that out the same way.
+    for (oi, (id, _, decision, reading)) in old.iter().enumerate() {
+        if !old_used[oi] && (*decision >= 0 || changed) {
+            let why = if reading.is_some() { FILE_CHANGED } else { 1 };
+            tx.execute(
+                "UPDATE faces SET realign = ?2 WHERE id = ?1",
+                rusqlite::params![id, why],
+            )?;
         }
     }
     let mut added = Vec::new();
@@ -1678,7 +1729,7 @@ mod rescan_tests {
             had_error: false,
         };
         let tx = db.conn.unchecked_transaction().unwrap();
-        let (updated, added) = rescan_photo_faces(&tx, &result).unwrap();
+        let (updated, added) = rescan_photo_faces(&tx, &result, false).unwrap();
         tx.commit().unwrap();
         assert_eq!(updated.iter().map(|u| u.0).collect::<Vec<_>>(), vec![10]);
         assert_eq!(added.len(), 1);
@@ -1727,5 +1778,71 @@ mod rescan_tests {
             .query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 4, "nothing taken away, one added");
+    }
+
+    #[test]
+    fn a_changed_photo_keeps_its_faces_wherever_they_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_for_drive(dir.path()).unwrap();
+        crate::db::create_schema(&db.conn).unwrap();
+        // Someone each: alike only to themselves.
+        let who = |n: usize, bbox| {
+            let mut v = vec![0.0f32; 512];
+            v[n] = 1.0;
+            FaceInsert {
+                embedding: FaceEmbedding::new(ndarray::Array1::from_vec(v)),
+                ..face(bbox, 0.0)
+            }
+        };
+        let at = |x: f32| (x, 0.1, 0.2, 0.2);
+        db.conn
+            .execute_batch(
+                "INSERT INTO photos (id, file_path, file_name, file_hash, file_size)
+                 VALUES (1, 'a.jpg', 'a.jpg', 'h', 1);
+                 INSERT INTO face_clusters (id, name) VALUES (7, 'A'), (8, 'B');",
+            )
+            .unwrap();
+        for (id, n, x, cluster, decision) in [
+            (10i64, 1, 0.1f32, Some(7i64), 1i64),
+            (11, 2, 0.4, None, -1),
+            (12, 3, 0.7, Some(8), 1),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO faces (id, photo_id, bbox_x, bbox_y, bbox_width, bbox_height,
+                        confidence, embedding, cluster_id, user_confirmed)
+                     VALUES (?1, 1, ?2, 0.1, 0.2, 0.2, 0.8, ?3, ?4, ?5)",
+                    rusqlite::params![id, x, who(n, at(x)).embedding.to_bytes(), cluster, decision],
+                )
+                .unwrap();
+        }
+        // Cropped: A is now where the "not a face" was, which moved too; a
+        // stranger is where A was; B is not seen.
+        let result = PhotoFaceResult {
+            photo_id: 1,
+            file_path: "a.jpg".into(),
+            faces: vec![who(1, at(0.4)), who(2, at(0.75)), who(9, at(0.1))],
+            taken_ts: None,
+            brightness: 0.5,
+            had_error: false,
+        };
+        let tx = db.conn.unchecked_transaction().unwrap();
+        let (updated, added) = rescan_photo_faces(&tx, &result, true).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(updated.iter().map(|u| u.0).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(added.len(), 1, "the stranger is new, not A");
+        let row = |id: i64| -> (Option<i64>, i64, f32, i64) {
+            db.conn
+                .query_row(
+                    "SELECT cluster_id, user_confirmed, bbox_x, realign FROM faces WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(row(10), (Some(7), 1, 0.4, 0));
+        assert_eq!(row(11), (None, -1, 0.75, 0));
+        assert_eq!(row(12), (Some(8), 1, 0.7, FILE_CHANGED), "looked for next");
+        assert_eq!(row(added[0].0).0, None);
     }
 }

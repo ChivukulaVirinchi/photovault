@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coordinates but no town name nearby (mountain roads, open country), and
   no longer treat years of life in a new city as one long trip.
 
+- A photo changed outside Smriti (edited, cropped, turned, or only given a
+  new caption) keeps its people. Its faces used to be thrown away, with
+  every name you had confirmed, face you had added and "Not a face". They
+  are now matched to the changed photo by place and likeness; only faces no
+  longer in it go. (#37)
+
 - Security: serde_json updated to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
 
 - Faces the corrected re-scan didn't find again kept a reading from the old
