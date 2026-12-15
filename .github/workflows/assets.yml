@@ -14,8 +14,8 @@ name: Feature packs
 #   Smriti-Assistant-<OS>.zip     llama.cpp's server, which runs it
 #
 # Models come from the `models-v1` release of this repository, which holds
-# the files themselves. (Photo search's model is the exception: the app
-# gets it straight from Hugging Face, pinned in src/services/semantic.rs.)
+# the files themselves. The app gets photo search's model straight from
+# there: see src/services/semantic.rs.
 
 on:
   workflow_dispatch:

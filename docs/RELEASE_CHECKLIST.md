@@ -53,8 +53,10 @@ published.
 
 - Models live in the `models-v1` release, as plain files:
   `scrfd_10g_bnkps.onnx`, `adaface_ir101_webface12m.onnx`,
-  `smriti-planner-q4_k_m.gguf`. Their checksums are in
-  `.github/workflows/assets.yml`.
+  `smriti-planner-q4_k_m.gguf` (checksums in `.github/workflows/assets.yml`)
+  and `siglip2-b32-256-{visual,textual}.onnx`,
+  `siglip2-b32-256-tokenizer.json` (in `src/services/semantic.rs`, which
+  downloads them directly).
 - When a pack's contents change: run the **Feature packs** workflow with
   the next tag (`assets-v2`), publish its draft as a pre-release, so that
   "latest" stays the app, and put the tag in `ASSET_PACKS_URL` in

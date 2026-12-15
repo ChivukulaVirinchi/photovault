@@ -378,22 +378,11 @@ const BOS: usize = 1;
 const EOS: usize = 2;
 const UNK: usize = 3;
 
-fn model_files() -> Option<(PathBuf, PathBuf)> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("SMRITI_TITLES_DIR")
-        .map(PathBuf::from)
-        .into_iter()
-        .collect();
-    dirs.extend(
-        crate::bootstrap::asset_roots()
-            .into_iter()
-            .map(|r| r.join("models").join("titles")),
-    );
-    dirs.into_iter()
-        .map(|d| (d.join("titles.onnx"), d.join("titles_vocab.json")))
-        .find(|(m, v)| m.is_file() && v.is_file())
-}
+// Small enough (7 MB) to be in the app itself; made by tools/titles.
+static MODEL: &[u8] = include_bytes!("title_model/titles.onnx");
+static VOCAB: &str = include_str!("title_model/titles_vocab.json");
 
-/// The writer, loaded once; `None` when the model isn't installed.
+/// The writer, loaded once; `None` when ONNX Runtime isn't installed.
 pub fn writer() -> Option<&'static TitleWriter> {
     // Tests check behaviour around the writer, not what a model wrote.
     if cfg!(test) {
@@ -413,13 +402,10 @@ pub fn writer() -> Option<&'static TitleWriter> {
 
 impl TitleWriter {
     fn load() -> Result<Self, String> {
-        let (model, vocab) = model_files().ok_or("title model not installed")?;
         crate::ml::runtime::OnnxRuntime::init().map_err(|e| e.to_string())?;
-        let session = crate::ml::runtime::OnnxRuntime::load_cpu_model_for_interactive(&model)
+        let session = crate::ml::runtime::OnnxRuntime::load_bundled_model(MODEL)
             .map_err(|e| format!("title model load failed: {e}"))?;
-        let vocab: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&vocab).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let vocab: serde_json::Value = serde_json::from_str(VOCAB).map_err(|e| e.to_string())?;
         let list = |key: &str| -> Vec<String> {
             vocab[key]
                 .as_array()
@@ -1095,11 +1081,11 @@ mod tests {
         assert!(!well_written("{PLACE} to {PLACE}", &known));
     }
 
-    /// The installed model, end to end: `cargo test -- --ignored writes_with_the_model --nocapture`.
+    /// The model, end to end: `cargo test -- --ignored writes_with_the_model --nocapture`.
     #[test]
     #[ignore]
     fn writes_with_the_model() {
-        let writer = TitleWriter::load().expect("model installed in models/titles");
+        let writer = TitleWriter::load().expect("ONNX Runtime installed");
         let mut written = Vec::new();
         for (i, things) in [
             vec!["beach", "sunset"],

@@ -42,7 +42,7 @@ matching assets being installed.
 ### Visual search
 
 - **Download visual model** — installs the optional local
-  `ViT-B-32 SigLIP2 256` semantic search model. The download is large
+  `ViT-B-32 SigLIP2 256` semantic search model. The download is about 790 MB
   and is stored in the user asset directory, not bundled into Smriti.
 - **Index visual search** — creates per-library image vectors under
   `<library>/.photovault/semantic`. It also requires the ONNX Runtime

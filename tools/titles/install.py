@@ -1,9 +1,9 @@
-"""Shrink the trained title writer and put it where the app looks.
+"""Shrink the trained title writer and put it in the app.
 
     python tools/titles/install.py data/kaggle-out
 
 Quantizes `titles.onnx` to 8-bit weights, copies it with its vocabulary to
-`models/titles/`, and writes a few titles for made-up moments as a check.
+`src/services/title_model/`, and writes a few titles for made-up moments as a check.
 """
 
 import json
@@ -21,7 +21,7 @@ from facts import moment, serialize  # noqa: E402
 
 src_dir = sys.argv[1]
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-dest = os.path.join(root, "models", "titles")
+dest = os.path.join(root, "src", "services", "title_model")
 os.makedirs(dest, exist_ok=True)
 model = os.path.join(dest, "titles.onnx")
 quantize_dynamic(os.path.join(src_dir, "titles.onnx"), model, weight_type=QuantType.QInt8)

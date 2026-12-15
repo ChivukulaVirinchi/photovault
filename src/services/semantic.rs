@@ -22,7 +22,7 @@ use crate::services::path_util::safe_join_relative;
 
 pub const SEMANTIC_MODEL_KEY: &str = "immich-app/ViT-B-32-SigLIP2-256__webli";
 pub const SEMANTIC_MODEL_DISPLAY: &str = "ViT-B-32 SigLIP2 256";
-pub const SEMANTIC_MODEL_REVISION: &str = "762c736d366fc253e9453021144f9fe71789b075";
+const SEMANTIC_MODEL_REVISION: &str = "762c736d366fc253e9453021144f9fe71789b075";
 pub const SEMANTIC_DIM: usize = 768;
 pub const SEMANTIC_CONTEXT_LEN: usize = 64;
 pub const SEMANTIC_TEXT_SEARCH_LIMIT: usize = 250;
@@ -36,43 +36,62 @@ const MODEL_DIR_NAME: &str = "vit-b-32-siglip2-256-webli";
 const VECTOR_FILE: &str = "vectors.f32";
 const MANIFEST_FILE: &str = "manifest.json";
 
-/// Files are fetched from the pinned revision (the literal must match
-/// `SEMANTIC_MODEL_REVISION`; a test enforces it) and checked against the
-/// SHA-256 digests below, so an upstream change can never silently swap
-/// the model Smriti loads.
-macro_rules! semantic_model_url {
-    ($path:literal) => {
+/// A file of the search model, from this project's `models-v1` release,
+/// checked against its SHA-256 so it can never silently change.
+struct ModelFile {
+    /// Where it is kept in the model's folder.
+    path: &'static str,
+    stage: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+    /// Up to 0.5.0 the same weights were downloaded as 32-bit numbers. They
+    /// are now stored as 16-bit, half the size, and widened again on loading
+    /// (tools/half_size.py): the two read photos alike, so either will do.
+    bytes_before: u64,
+}
+
+macro_rules! model_url {
+    ($name:literal) => {
         concat!(
-            "https://huggingface.co/immich-app/ViT-B-32-SigLIP2-256__webli/resolve/",
-            "762c736d366fc253e9453021144f9fe71789b075/",
-            $path
+            "https://github.com/ChivukulaVirinchi/photovault/releases/download/models-v1/",
+            $name
         )
     };
 }
-const VISUAL_MODEL_URL: &str = semantic_model_url!("visual/model.onnx");
-const TEXTUAL_MODEL_URL: &str = semantic_model_url!("textual/model.onnx");
-const TOKENIZER_URL: &str = semantic_model_url!("textual/tokenizer.json");
-const PREPROCESS_URL: &str = semantic_model_url!("visual/preprocess_cfg.json");
-const CONFIG_URL: &str = semantic_model_url!("config.json");
 
-const VISUAL_MODEL_SHA256: &str =
-    "e96b8a3d32ab1b683aa12c45312342b4a10d4befef5f195f5cf84eadf1938696";
-const TEXTUAL_MODEL_SHA256: &str =
-    "ba6e09d2dbb3d7ac0f9e2935676db92dceebddfd06c1462b67019caa90eeea20";
-const TOKENIZER_SHA256: &str = "220c63d496e0c14e63eb656c91e0215e926202e4c74b1f089e09f1920d779b04";
-const PREPROCESS_SHA256: &str = "05d19a2078cf0e1a23807f96d4c2ca4efdda6e95846b87ae2e66dbf554fabf02";
-const CONFIG_SHA256: &str = "13fcc60dc967de86aa8dd831f3d9c65b92ccfa87997f448fad08b0d1fad2b11f";
+const VISUAL_MODEL: ModelFile = ModelFile {
+    path: "visual/model.onnx",
+    stage: "visual-model",
+    url: model_url!("siglip2-b32-256-visual.onnx"),
+    sha256: "17d43a572605bd59a899f30d9b0571b274c8857bb558b51493e2f5529bdaa589",
+    bytes: 189_385_418,
+    bytes_before: 378_359_772,
+};
+const TEXTUAL_MODEL: ModelFile = ModelFile {
+    path: "textual/model.onnx",
+    stage: "text-model",
+    url: model_url!("siglip2-b32-256-textual.onnx"),
+    sha256: "380fb07481f172b294877bdcb51d1b1bef2260c17c852b4d3bb10e85ea668721",
+    bytes: 564_950_190,
+    bytes_before: 1_129_435_819,
+};
+const TOKENIZER: ModelFile = ModelFile {
+    path: "textual/tokenizer.json",
+    stage: "tokenizer",
+    url: model_url!("siglip2-b32-256-tokenizer.json"),
+    sha256: "220c63d496e0c14e63eb656c91e0215e926202e4c74b1f089e09f1920d779b04",
+    bytes: 34_362_885,
+    bytes_before: 34_362_885,
+};
+const MODEL_FILES: [ModelFile; 3] = [VISUAL_MODEL, TEXTUAL_MODEL, TOKENIZER];
 
-const VISUAL_MODEL_BYTES: u64 = 378_359_772;
-const TEXTUAL_MODEL_BYTES: u64 = 1_129_435_819;
-const TOKENIZER_BYTES: u64 = 34_362_885;
-const PREPROCESS_BYTES: u64 = 154;
-const CONFIG_BYTES: u64 = 551;
-
-/// Total network payload for the optional local visual-search model pack.
-/// Exposed so setup surfaces can accurately disclose the one-time download.
-pub const SEMANTIC_MODEL_DOWNLOAD_BYTES: u64 =
-    VISUAL_MODEL_BYTES + TEXTUAL_MODEL_BYTES + TOKENIZER_BYTES + PREPROCESS_BYTES + CONFIG_BYTES;
+impl ModelFile {
+    fn installed_in(&self, model_dir: &Path) -> bool {
+        std::fs::metadata(model_dir.join(self.path))
+            .is_ok_and(|m| m.is_file() && (m.len() == self.bytes || m.len() == self.bytes_before))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemanticStatus {
@@ -116,47 +135,21 @@ struct VectorManifest {
     vector_count: u64,
 }
 
-#[derive(Debug, Clone)]
-struct SemanticAssetPaths {
-    root: PathBuf,
-    visual_model: PathBuf,
-    textual_model: PathBuf,
-    tokenizer: PathBuf,
-    preprocess: PathBuf,
-    config: PathBuf,
+/// Where the search model is, or would be, under an asset root.
+fn model_dir_in(root: PathBuf) -> PathBuf {
+    root.join("models").join("semantic").join(MODEL_DIR_NAME)
 }
 
-impl SemanticAssetPaths {
-    fn in_root(root: PathBuf) -> Self {
-        let model_root = root.join("models").join("semantic").join(MODEL_DIR_NAME);
-        Self {
-            visual_model: model_root.join("visual").join("model.onnx"),
-            textual_model: model_root.join("textual").join("model.onnx"),
-            tokenizer: model_root.join("textual").join("tokenizer.json"),
-            preprocess: model_root.join("visual").join("preprocess_cfg.json"),
-            config: model_root.join("config.json"),
-            root: model_root,
-        }
-    }
+fn installed(model_dir: &Path) -> bool {
+    download_bytes_remaining(model_dir) == 0
+}
 
-    fn installed(&self) -> bool {
-        self.download_bytes_remaining() == 0
-    }
-
-    fn download_bytes_remaining(&self) -> u64 {
-        [
-            (&self.visual_model, VISUAL_MODEL_BYTES),
-            (&self.textual_model, TEXTUAL_MODEL_BYTES),
-            (&self.tokenizer, TOKENIZER_BYTES),
-            (&self.preprocess, PREPROCESS_BYTES),
-            (&self.config, CONFIG_BYTES),
-        ]
-        .into_iter()
-        .filter_map(|(path, size)| {
-            (!std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)).then_some(size)
-        })
+fn download_bytes_remaining(model_dir: &Path) -> u64 {
+    MODEL_FILES
+        .iter()
+        .filter(|f| !f.installed_in(model_dir))
+        .map(|f| f.bytes)
         .sum()
-    }
 }
 
 pub struct SemanticSearchService {
@@ -224,15 +217,11 @@ impl SemanticSearchService {
     pub fn status(&self, conn: &Connection) -> rusqlite::Result<SemanticStatus> {
         let stats = self.index_stats(conn)?;
         let store = VectorStore::new(&self.drive_root)?;
-        let assets = Self::find_assets();
         Ok(SemanticStatus {
             model_key: SEMANTIC_MODEL_KEY.to_string(),
             display_name: SEMANTIC_MODEL_DISPLAY.to_string(),
-            model_dir: assets
-                .as_ref()
-                .map(|a| a.root.display().to_string())
-                .unwrap_or_else(|| Self::default_asset_paths().root.display().to_string()),
-            assets_installed: assets.as_ref().is_some_and(SemanticAssetPaths::installed),
+            assets_installed: Self::model_assets_installed(),
+            model_dir: Self::model_dir().display().to_string(),
             onnx_runtime_installed: crate::bootstrap::onnx_runtime_exists(),
             indexed_photos: stats.indexed,
             pending_photos: stats.pending,
@@ -245,14 +234,17 @@ impl SemanticSearchService {
 
     /// Whether every file needed for local visual search is present.
     pub fn model_assets_installed() -> bool {
-        Self::find_assets().is_some_and(|paths| paths.installed())
+        Self::find_model().is_some()
     }
 
     pub fn model_download_bytes_remaining() -> u64 {
-        if Self::model_assets_installed() {
-            return 0;
-        }
-        Self::default_asset_paths().download_bytes_remaining()
+        download_bytes_remaining(&Self::model_dir())
+    }
+
+    /// The model's files, for listing what is installed.
+    pub fn model_files() -> [(&'static str, PathBuf); 3] {
+        let dir = Self::model_dir();
+        MODEL_FILES.map(|f| (f.stage, dir.join(f.path)))
     }
 
     pub async fn install_model_assets<F>(
@@ -265,48 +257,12 @@ impl SemanticSearchService {
         if Self::model_assets_installed() {
             return Ok(());
         }
-        let paths = Self::default_asset_paths();
-        let assets = [
-            SemanticDownload {
-                url: VISUAL_MODEL_URL,
-                destination: paths.visual_model,
-                stage: "visual-model",
-                expected_size: VISUAL_MODEL_BYTES,
-                sha256: VISUAL_MODEL_SHA256,
-            },
-            SemanticDownload {
-                url: TEXTUAL_MODEL_URL,
-                destination: paths.textual_model,
-                stage: "text-model",
-                expected_size: TEXTUAL_MODEL_BYTES,
-                sha256: TEXTUAL_MODEL_SHA256,
-            },
-            SemanticDownload {
-                url: TOKENIZER_URL,
-                destination: paths.tokenizer,
-                stage: "tokenizer",
-                expected_size: TOKENIZER_BYTES,
-                sha256: TOKENIZER_SHA256,
-            },
-            SemanticDownload {
-                url: PREPROCESS_URL,
-                destination: paths.preprocess,
-                stage: "preprocess",
-                expected_size: PREPROCESS_BYTES,
-                sha256: PREPROCESS_SHA256,
-            },
-            SemanticDownload {
-                url: CONFIG_URL,
-                destination: paths.config,
-                stage: "config",
-                expected_size: CONFIG_BYTES,
-                sha256: CONFIG_SHA256,
-            },
-        ];
-        let total = SEMANTIC_MODEL_DOWNLOAD_BYTES;
+        let dir = Self::model_dir();
+        let total = MODEL_FILES.iter().map(|f| f.bytes).sum();
         let mut completed = 0;
-        for asset in assets {
-            completed = download_asset(asset, completed, total, cancel, &mut progress).await?;
+        for file in &MODEL_FILES {
+            download_file(file, &dir, completed, total, cancel, &mut progress).await?;
+            completed += file.bytes;
         }
         Ok(())
     }
@@ -674,15 +630,21 @@ impl SemanticSearchService {
         Ok(())
     }
 
-    fn find_assets() -> Option<SemanticAssetPaths> {
+    fn find_model() -> Option<PathBuf> {
         crate::bootstrap::asset_roots()
             .into_iter()
-            .map(SemanticAssetPaths::in_root)
-            .find(SemanticAssetPaths::installed)
+            .map(model_dir_in)
+            .find(|dir| installed(dir))
+    }
+
+    /// Where the model is, or where it will be downloaded to.
+    fn model_dir() -> PathBuf {
+        Self::find_model()
+            .unwrap_or_else(|| model_dir_in(crate::bootstrap::default_asset_install_dir()))
     }
 
     pub fn image_runner() -> Result<SemanticImageRunner, String> {
-        let paths = Self::find_assets().ok_or_else(|| {
+        let dir = Self::find_model().ok_or_else(|| {
             format!(
                 "Semantic search model is not installed. Install {} from Settings.",
                 SEMANTIC_MODEL_DISPLAY
@@ -695,11 +657,11 @@ impl SemanticSearchService {
             );
         }
         let rt = OnnxRuntime::init().map_err(|e| e.to_string())?;
-        SemanticImageRunner::new(&rt, paths)
+        SemanticImageRunner::new(&rt, &dir)
     }
 
     pub fn model_runner() -> Result<SemanticModelRunner, String> {
-        let paths = Self::find_assets().ok_or_else(|| {
+        let dir = Self::find_model().ok_or_else(|| {
             format!(
                 "Semantic search model is not installed. Install {} from Settings.",
                 SEMANTIC_MODEL_DISPLAY
@@ -711,12 +673,8 @@ impl SemanticSearchService {
                     .into(),
             );
         }
-        let rt = OnnxRuntime::init().map_err(|e| e.to_string())?;
-        SemanticModelRunner::new(&rt, paths)
-    }
-
-    fn default_asset_paths() -> SemanticAssetPaths {
-        SemanticAssetPaths::in_root(crate::bootstrap::default_asset_install_dir())
+        OnnxRuntime::init().map_err(|e| e.to_string())?;
+        SemanticModelRunner::new(&dir)
     }
 }
 
@@ -760,9 +718,9 @@ pub struct SemanticImageRunner {
 }
 
 impl SemanticImageRunner {
-    fn new(rt: &OnnxRuntime, paths: SemanticAssetPaths) -> Result<Self, String> {
+    fn new(rt: &OnnxRuntime, model_dir: &Path) -> Result<Self, String> {
         let visual = rt
-            .load_model_with_threads(&paths.visual_model, 1)
+            .load_model_with_threads(model_dir.join(VISUAL_MODEL.path), 1)
             .map_err(|e| format!("visual model load failed: {e}"))?;
         Ok(Self { visual })
     }
@@ -793,15 +751,16 @@ pub struct SemanticModelRunner {
 }
 
 impl SemanticModelRunner {
-    fn new(_rt: &OnnxRuntime, paths: SemanticAssetPaths) -> Result<Self, String> {
+    fn new(model_dir: &Path) -> Result<Self, String> {
         // Text search is a latency-sensitive, single-input workload.  Trying
-        // DirectML first made Windows compile a ~1.1 GB graph every launch;
+        // DirectML first made Windows compile the whole graph every launch;
         // on ordinary machines that kept Search metadata-only for close to a
         // minute and also competed with the UI.  CPU session creation is much
         // cheaper here and one query does not benefit from GPU setup.
-        let textual = OnnxRuntime::load_cpu_model_for_interactive(&paths.textual_model)
-            .map_err(|e| format!("text model load failed: {e}"))?;
-        let tokenizer = Tokenizer::from_file(&paths.tokenizer)
+        let textual =
+            OnnxRuntime::load_cpu_model_for_interactive(&model_dir.join(TEXTUAL_MODEL.path))
+                .map_err(|e| format!("text model load failed: {e}"))?;
+        let tokenizer = Tokenizer::from_file(model_dir.join(TOKENIZER.path))
             .map_err(|e| format!("tokenizer load failed: {e}"))?;
         Ok(Self { textual, tokenizer })
     }
@@ -1016,39 +975,28 @@ fn truncate_error(error: &str) -> String {
     error.chars().take(500).collect()
 }
 
-struct SemanticDownload {
-    url: &'static str,
-    stage: &'static str,
-    destination: PathBuf,
-    expected_size: u64,
-    sha256: &'static str,
-}
-
-async fn download_asset<F>(
-    asset: SemanticDownload,
+async fn download_file<F>(
+    file: &ModelFile,
+    model_dir: &Path,
     completed_before: u64,
     total_bytes: u64,
     cancel: Option<&AtomicBool>,
     progress: &mut F,
-) -> Result<u64, String>
+) -> Result<(), String>
 where
     F: FnMut(&str, u64, Option<u64>) + Send,
 {
-    if asset
-        .destination
-        .metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == asset.expected_size)
-    {
-        let completed = completed_before + asset.expected_size;
-        progress(asset.stage, completed, Some(total_bytes));
-        return Ok(completed);
+    if file.installed_in(model_dir) {
+        progress(file.stage, completed_before + file.bytes, Some(total_bytes));
+        return Ok(());
     }
-    if asset.destination.exists() {
-        tokio::fs::remove_file(&asset.destination)
+    let destination = model_dir.join(file.path);
+    if destination.exists() {
+        tokio::fs::remove_file(&destination)
             .await
-            .map_err(|e| format!("failed replacing {}: {e}", asset.destination.display()))?;
+            .map_err(|e| format!("failed replacing {}: {e}", destination.display()))?;
     }
-    if let Some(parent) = asset.destination.parent() {
+    if let Some(parent) = destination.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|e| format!("failed creating {}: {e}", parent.display()))?;
@@ -1057,19 +1005,19 @@ where
         return Err("Semantic model install cancelled".into());
     }
 
-    let response = reqwest::get(asset.url)
+    let response = reqwest::get(file.url)
         .await
-        .map_err(|e| format!("download request failed for {}: {e}", asset.url))?;
+        .map_err(|e| format!("download request failed for {}: {e}", file.url))?;
     if !response.status().is_success() {
         return Err(format!(
             "download failed for {}: HTTP {}",
-            asset.url,
+            file.url,
             response.status()
         ));
     }
-    let expected = response.content_length().unwrap_or(asset.expected_size);
-    let tmp = asset.destination.with_extension("tmp");
-    let mut file = tokio::fs::File::create(&tmp)
+    let expected = response.content_length().unwrap_or(file.bytes);
+    let tmp = destination.with_extension("tmp");
+    let mut output = tokio::fs::File::create(&tmp)
         .await
         .map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
     let mut downloaded = 0u64;
@@ -1083,8 +1031,8 @@ where
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err("Semantic model install cancelled".into());
         }
-        let chunk = chunk.map_err(|e| format!("download body failed for {}: {e}", asset.url))?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+        let chunk = chunk.map_err(|e| format!("download body failed for {}: {e}", file.url))?;
+        tokio::io::AsyncWriteExt::write_all(&mut output, &chunk)
             .await
             .map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
         sha2::Digest::update(&mut hasher, &chunk);
@@ -1092,37 +1040,36 @@ where
         if downloaded.saturating_sub(last_emit) >= 1_048_576 || downloaded >= expected {
             last_emit = downloaded;
             progress(
-                asset.stage,
-                completed_before + downloaded.min(asset.expected_size),
+                file.stage,
+                completed_before + downloaded.min(file.bytes),
                 Some(total_bytes),
             );
         }
     }
-    tokio::io::AsyncWriteExt::flush(&mut file)
+    tokio::io::AsyncWriteExt::flush(&mut output)
         .await
         .map_err(|e| format!("failed flushing {}: {e}", tmp.display()))?;
-    drop(file);
-    if downloaded != asset.expected_size {
+    drop(output);
+    if downloaded != file.bytes {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!(
             "download size mismatch for {}: expected {} bytes, got {}",
-            asset.url, asset.expected_size, downloaded
+            file.url, file.bytes, downloaded
         ));
     }
     let actual = format!("{:x}", sha2::Digest::finalize(hasher));
-    if !actual.eq_ignore_ascii_case(asset.sha256) {
+    if !actual.eq_ignore_ascii_case(file.sha256) {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!(
             "checksum mismatch for {}: expected {}, got {actual}",
-            asset.url, asset.sha256
+            file.url, file.sha256
         ));
     }
-    tokio::fs::rename(&tmp, &asset.destination)
+    tokio::fs::rename(&tmp, &destination)
         .await
-        .map_err(|e| format!("failed moving {}: {e}", asset.destination.display()))?;
-    let completed = completed_before + asset.expected_size;
-    progress(asset.stage, completed, Some(total_bytes));
-    Ok(completed)
+        .map_err(|e| format!("failed moving {}: {e}", destination.display()))?;
+    progress(file.stage, completed_before + file.bytes, Some(total_bytes));
+    Ok(())
 }
 
 pub fn relevant_text_search_candidates(
@@ -1186,55 +1133,33 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn model_downloads_are_pinned_to_the_reviewed_revision() {
-        for url in [
-            VISUAL_MODEL_URL,
-            TEXTUAL_MODEL_URL,
-            TOKENIZER_URL,
-            PREPROCESS_URL,
-            CONFIG_URL,
-        ] {
-            assert!(
-                url.contains(&format!("/resolve/{SEMANTIC_MODEL_REVISION}/")),
-                "{url} must use the pinned revision"
-            );
+    fn truncated_models_are_not_reported_as_installed() {
+        let dir = tempdir().unwrap();
+        let put = |file: &ModelFile, bytes: u64| {
+            let path = dir.path().join(file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
+        };
+        let all: u64 = MODEL_FILES.iter().map(|f| f.bytes).sum();
+        for file in &MODEL_FILES {
+            put(file, 12);
         }
-        for digest in [
-            VISUAL_MODEL_SHA256,
-            TEXTUAL_MODEL_SHA256,
-            TOKENIZER_SHA256,
-            PREPROCESS_SHA256,
-            CONFIG_SHA256,
-        ] {
-            assert_eq!(digest.len(), 64);
-            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-        }
+        assert_eq!(download_bytes_remaining(dir.path()), all);
+        put(&TOKENIZER, TOKENIZER.bytes);
+        assert_eq!(download_bytes_remaining(dir.path()), all - TOKENIZER.bytes);
+        assert!(!installed(dir.path()));
     }
 
     #[test]
-    fn truncated_models_are_not_reported_as_installed() {
-        let temp = tempdir().unwrap();
-        let paths = SemanticAssetPaths::in_root(temp.path().to_path_buf());
-        for path in [
-            &paths.visual_model,
-            &paths.textual_model,
-            &paths.tokenizer,
-            &paths.preprocess,
-            &paths.config,
-        ] {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"bad download").unwrap();
+    fn the_full_size_model_from_earlier_versions_still_counts() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("visual")).unwrap();
+        let path = dir.path().join(VISUAL_MODEL.path);
+        let file = std::fs::File::create(path).unwrap();
+        for bytes in [VISUAL_MODEL.bytes_before, VISUAL_MODEL.bytes] {
+            file.set_len(bytes).unwrap();
+            assert!(VISUAL_MODEL.installed_in(dir.path()));
         }
-        assert!(!paths.installed());
-        assert_eq!(
-            paths.download_bytes_remaining(),
-            SEMANTIC_MODEL_DOWNLOAD_BYTES
-        );
-        std::fs::write(&paths.preprocess, vec![0_u8; PREPROCESS_BYTES as usize]).unwrap();
-        assert_eq!(
-            paths.download_bytes_remaining(),
-            SEMANTIC_MODEL_DOWNLOAD_BYTES - PREPROCESS_BYTES
-        );
     }
 
     fn setup_semantic_test_conn() -> Connection {

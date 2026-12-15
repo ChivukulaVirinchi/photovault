@@ -230,145 +230,59 @@ fn build_asset_inventory() -> AssetInventoryDto {
         .collect::<Vec<_>>();
     let detector = smriti::bootstrap::detector_model_path();
     let active_embedder = smriti::bootstrap::embedder_model_path();
-    let mut assets = Vec::new();
-
-    assets.push(asset_file(
-        "runtime.onnx",
-        "ONNX Runtime",
-        "runtime",
-        smriti::bootstrap::onnx_runtime_path()
-            .or_else(|| Some(smriti::bootstrap::onnx_runtime_install_path())),
-        true,
-        true,
-        "Required for local face detection and future local models.",
-    ));
-    assets.push(asset_file(
-        "face.detector",
-        "Face detector",
-        "model",
-        Some(detector),
-        true,
-        true,
-        "Finds face boxes before recognition.",
-    ));
-    assets.push(asset_file(
-        "face.embedder.active",
-        "Face recognizer",
-        "model",
-        Some(active_embedder),
-        true,
-        true,
-        "AdaFace face embedding model.",
-    ));
-
-    assets.push(asset_file(
-        "geonames.db",
-        "GeoNames database",
-        "data",
-        Some(smriti::db::geonames::geonames_db_path()),
-        true,
-        true,
-        "Offline city and country lookup for GPS photos.",
-    ));
-    assets.push(asset_file(
-        "vision.semantic.visual",
-        "Semantic visual encoder",
-        "model",
-        smriti::bootstrap::asset_roots()
-            .into_iter()
-            .map(|root| {
-                root.join("models")
-                    .join("semantic")
-                    .join("vit-b-32-siglip2-256-webli")
-                    .join("visual")
-                    .join("model.onnx")
-            })
-            .find(|p| p.exists())
-            .or_else(|| {
-                Some(
-                    install_root
-                        .join("models")
-                        .join("semantic")
-                        .join("vit-b-32-siglip2-256-webli")
-                        .join("visual")
-                        .join("model.onnx"),
-                )
-            }),
-        false,
-        true,
-        "Optional local visual search model.",
-    ));
-    assets.push(asset_file(
-        "vision.semantic.text",
-        "Semantic text encoder",
-        "model",
-        smriti::bootstrap::asset_roots()
-            .into_iter()
-            .map(|root| {
-                root.join("models")
-                    .join("semantic")
-                    .join("vit-b-32-siglip2-256-webli")
-                    .join("textual")
-                    .join("model.onnx")
-            })
-            .find(|p| p.exists())
-            .or_else(|| {
-                Some(
-                    install_root
-                        .join("models")
-                        .join("semantic")
-                        .join("vit-b-32-siglip2-256-webli")
-                        .join("textual")
-                        .join("model.onnx"),
-                )
-            }),
-        false,
-        true,
-        "Optional local text-to-image search model.",
-    ));
-    for (id, relative, label) in [
-        (
-            "vision.semantic.tokenizer",
-            "textual/tokenizer.json",
-            "Semantic tokenizer",
+    let mut assets = vec![
+        asset_file(
+            "runtime.onnx",
+            "ONNX Runtime",
+            "runtime",
+            smriti::bootstrap::onnx_runtime_path()
+                .or_else(|| Some(smriti::bootstrap::onnx_runtime_install_path())),
+            true,
+            true,
+            "Required for local face detection and future local models.",
         ),
-        (
-            "vision.semantic.preprocess",
-            "visual/preprocess_cfg.json",
-            "Semantic preprocessing config",
+        asset_file(
+            "face.detector",
+            "Face detector",
+            "model",
+            Some(detector),
+            true,
+            true,
+            "Finds face boxes before recognition.",
         ),
-        (
-            "vision.semantic.config",
-            "config.json",
-            "Semantic model config",
+        asset_file(
+            "face.embedder.active",
+            "Face recognizer",
+            "model",
+            Some(active_embedder),
+            true,
+            true,
+            "AdaFace face embedding model.",
         ),
-    ] {
-        let relative = PathBuf::from(relative);
+        asset_file(
+            "geonames.db",
+            "GeoNames database",
+            "data",
+            Some(smriti::db::geonames::geonames_db_path()),
+            true,
+            true,
+            "Offline city and country lookup for GPS photos.",
+        ),
+    ];
+    for (stage, path) in smriti::services::semantic::SemanticSearchService::model_files() {
+        let (id, label) = match stage {
+            "visual-model" => ("vision.semantic.visual", "Photo search: photos"),
+            "text-model" => ("vision.semantic.text", "Photo search: words"),
+            _ => ("vision.semantic.tokenizer", "Photo search: vocabulary"),
+        };
         assets.push(asset_file(
             id,
             label,
             "model",
-            smriti::bootstrap::asset_roots()
-                .into_iter()
-                .map(|root| {
-                    root.join("models")
-                        .join("semantic")
-                        .join("vit-b-32-siglip2-256-webli")
-                        .join(&relative)
-                })
-                .find(|path| path.exists())
-                .or_else(|| {
-                    Some(
-                        install_root
-                            .join("models")
-                            .join("semantic")
-                            .join("vit-b-32-siglip2-256-webli")
-                            .join(&relative),
-                    )
-                }),
+            Some(path),
             false,
             true,
-            "Required by the optional local visual search model.",
+            "Optional. Finds photos by what is in them.",
         ));
     }
 

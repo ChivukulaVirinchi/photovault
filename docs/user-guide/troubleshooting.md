@@ -19,7 +19,7 @@ with your OS, Smriti version, and the symptom.
    Installation is staged, so an interrupted attempt does not replace
    previously working assets.
 3. **Disk space.** Leave room for both downloaded archives and unpacked files.
-   Visual search alone needs about 1.5 GB for its models; enabling all features
+   Visual search alone needs about 800 MB for its models; enabling all features
    needs several GB of free space during installation.
 4. **Source build without assets.** Run
    `./scripts/setup_assets.sh` (Linux/macOS) or

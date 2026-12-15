@@ -355,7 +355,18 @@ impl OnnxRuntime {
     /// tradeoff for semantic text search: the session must become available
     /// quickly, while each interaction runs only one tiny text input.
     pub fn load_cpu_model_for_interactive(path: &Path) -> ort::Result<Session> {
-        let session = Session::builder()?
+        let session = Self::interactive_builder()?.commit_from_file(path)?;
+        tracing::info!(model = %path.display(), "Interactive CPU inference session initialized");
+        Ok(session)
+    }
+
+    /// [`Self::load_cpu_model_for_interactive`] for a model in the app itself.
+    pub fn load_bundled_model(model: &[u8]) -> ort::Result<Session> {
+        Self::interactive_builder()?.commit_from_memory(model)
+    }
+
+    fn interactive_builder() -> ort::Result<ort::session::builder::SessionBuilder> {
+        Session::builder()?
             .with_optimization_level(GraphOptimizationLevel::Level1)?
             .with_intra_threads(1)?
             .with_parallel_execution(false)?
@@ -363,10 +374,7 @@ impl OnnxRuntime {
             .with_config_entry("session.inter_op.allow_spinning", "0")?
             .with_execution_providers([ort::execution_providers::CPUExecutionProvider::default()
                 .build()
-                .error_on_failure()])?
-            .commit_from_file(path)?;
-        tracing::info!(model = %path.display(), "Interactive CPU inference session initialized");
-        Ok(session)
+                .error_on_failure()])
     }
 
     /// One-shot probe: log which execution providers are usable on this

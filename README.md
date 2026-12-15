@@ -236,7 +236,7 @@ machine — ever. No telemetry, no analytics, no "anonymous usage statistics."
    between photos far apart (rounded to about 1 km) go to the OpenStreetMap route service
    (`routing.openstreetmap.de`), once per journey. Off by default.
 2. **Asset pack download** (`github.com/.../releases`, ~285 MB), one-time, opt-in.
-3. **Visual-search models** (`huggingface.co/immich-app/...`, ~1.5 GB), part of the
+3. **Visual-search models** (`github.com/.../releases`, ~790 MB), part of the
    same opt-in smart-features setup. Text and photo vectors are computed on your
    machine; only the model files are downloaded.
 4. **Update check** (`api.github.com`), opt-in — **off by default**.
@@ -279,10 +279,8 @@ small contribution helps keep it maintained:
 > **Note on models.** The face detection + recognition models come from
 > [InsightFace](https://github.com/deepinsight/insightface). They are not
 > bundled in the installer: the opt-in one-click setup fetches
-> them, ONNX Runtime and the GeoNames database from
-> this project's own GitHub releases, and the optional visual-search models
-> from the [`immich-app`](https://huggingface.co/immich-app) repository on
-> Hugging Face. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for
+> them, the visual-search models, ONNX Runtime and the GeoNames database from
+> this project's own GitHub releases. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for
 > attributions.
 
 ## Built with

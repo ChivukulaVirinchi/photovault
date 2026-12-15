@@ -733,8 +733,8 @@ recall.
 
 ### 5a. `semantic` — optional visual search
 
-Semantic search uses the local `immich-app/ViT-B-32-SigLIP2-256__webli`
-ONNX model. The model files live outside the app binary under the asset
+Semantic search uses a local ONNX copy of SigLIP2 ViT-B-32-256, from this
+project's `models-v1` release. The model files live outside the app binary under the asset
 root; per-library vectors live under `.photovault/semantic/...`.
 
 | Command | Args | Returns |

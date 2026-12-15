@@ -108,6 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saved at 112 px instead of 80, and older ones are redone at 112 px from
   the original photo the first time they are shown large ("Find more like
   this", Review faces). (#33)
+- Photo search downloads half as much, 790 MB instead of 1.5 GB, and finds
+  the same photos. If you already have it, there is nothing to download.
 - Setting up optional features downloads only what is missing, and only the
   files for your system.
 - Error messages say what failed in plain words; the technical detail shows

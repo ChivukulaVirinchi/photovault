@@ -39,9 +39,9 @@ public sources.
 
 ## ML Models
 
-Smriti does **not** bundle ML model weights in the installer.
-The optional asset-pack installer downloads them from the upstream
-projects linked below, on the user's machine, after install.
+Except for its own small title writer, Smriti does **not** bundle ML model
+weights in the installer. The optional setup downloads them from this
+project's GitHub releases, on the user's machine, after install.
 Whatever terms the upstream projects publish govern how you're
 allowed to use those weights — Smriti is a neutral integrator.
 
@@ -52,11 +52,22 @@ allowed to use those weights — Smriti is a neutral integrator.
 - Please refer to the InsightFace model-zoo README for the terms
   that apply to you.
 
-### GLinT-R100 (face recognition)
-- Upstream: [InsightFace](https://github.com/deepinsight/insightface)
-- Trained on the GLINT360K dataset
-- Please refer to the InsightFace model-zoo README for the terms
+### AdaFace IR-101 (face recognition)
+- Upstream: [AdaFace](https://github.com/mk-minchul/AdaFace)
+- Trained on the WebFace12M dataset
+- Please refer to the AdaFace and WebFace260M pages for the terms
   that apply to you.
+
+### SigLIP 2 ViT-B-32-256 (photo search)
+- Upstream: [SigLIP 2](https://huggingface.co/timm/ViT-B-32-SigLIP2-256)
+  by Google, exported to ONNX by
+  [Immich](https://huggingface.co/immich-app/ViT-B-32-SigLIP2-256__webli);
+  Smriti stores the weights as 16-bit numbers
+- License: Apache-2.0
+
+### Qwen3.5-0.8B (on-device Assistant)
+- Upstream: [Qwen](https://huggingface.co/Qwen), fine-tuned by Smriti
+- License: Apache-2.0
 
 ### ONNX Runtime
 The shared library that loads and executes the above models.
