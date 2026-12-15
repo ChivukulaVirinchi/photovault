@@ -66,8 +66,8 @@ kept with the library's caches, and flights are never sent. Turning
 ONNX face-recognition models, the ONNX Runtime library and the
 GeoNames geocoding database are downloaded once from this project's own
 GitHub releases (`github.com/ChivukulaVirinchi/photovault/releases`) if
-not already installed. The pack is about 285 MB. You see a prompt on
-first run asking to install them; declining it doesn't block any core app
+not already installed: only what is missing, about 285 MB for all of it.
+You see a prompt on first run asking to install them; declining it doesn't block any core app
 functionality (face recognition and reverse-geocoding are the features
 that rely on them).
 

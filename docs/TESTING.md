@@ -130,7 +130,7 @@ Did you fix a bug?
 
 ```bash
 # Everything CI runs:
-scripts/ci_local.sh ci
+scripts/ci_local.sh
 
 # Just the Rust suite (engine + tauri):
 cargo test -p smriti -p smriti-tauri

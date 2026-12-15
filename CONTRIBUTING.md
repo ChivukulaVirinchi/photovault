@@ -21,7 +21,7 @@ dependencies or benchmark machinery without a concrete need.
 During development, run the narrowest relevant checks. Before pushing, run:
 
 ```bash
-scripts/ci_local.sh ci
+scripts/ci_local.sh
 ```
 
 This runs formatting, frontend checks/tests/build, strict all-target Rust

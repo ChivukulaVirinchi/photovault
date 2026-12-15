@@ -1,0 +1,149 @@
+name: Feature packs
+
+# The downloads behind Smriti's optional features, in a release of their
+# own (`assets-v1`, ...) that app releases share. Run by hand, only when a
+# pack's contents change: use the next number and put it in
+# ASSET_PACKS_URL in src/bootstrap.rs. The release is left as a draft.
+#
+# Each file is in one pack only, and the app fetches the packs a feature
+# still needs:
+#   Smriti-Faces.zip              face models
+#   Smriti-Runtime-<OS>.zip       ONNX Runtime
+#   Smriti-Places.zip             place names (GeoNames)
+#   Smriti-Assistant-Model.zip    the Assistant's model
+#   Smriti-Assistant-<OS>.zip     llama.cpp's server, which runs it
+#
+# Models come from the `models-v1` release of this repository, which holds
+# the files themselves. (Photo search's model is the exception: the app
+# gets it straight from Hugging Face, pinned in src/services/semantic.rs.)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to draft
+        default: assets-v1
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  MODELS_URL: https://github.com/${{ github.repository }}/releases/download/models-v1
+  ORT_VER: 1.23.0
+  LLAMA_TAG: b12909
+
+jobs:
+  packs:
+    name: Build feature packs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install builder dependencies
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
+      - name: Build packs
+        run: |
+          set -euo pipefail
+          mkdir -p out tmp
+          # get <url> <file> [sha256]
+          get() {
+            mkdir -p "$(dirname "$2")"
+            curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors -o "$2" "$1"
+            if [ -n "${3:-}" ]; then echo "$3  $2" | sha256sum -c -; fi
+          }
+          # pack <name>: everything in pack/, which is then emptied.
+          pack() {
+            (cd pack && zip -qr "../out/$1.zip" .)
+            rm -rf pack
+          }
+
+          get "$MODELS_URL/scrfd_10g_bnkps.onnx" pack/models/scrfd_10g_bnkps.onnx \
+            5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91
+          get "$MODELS_URL/adaface_ir101_webface12m.onnx" pack/models/adaface_ir101_webface12m.onnx \
+            dda24dadf2c66d5e92844ee79bf453d8584e585c36082de8c4e6145f2f1ba74f
+          pack Smriti-Faces
+
+          get https://download.geonames.org/export/dump/cities1000.zip tmp/cities1000.zip
+          get https://download.geonames.org/export/dump/countryInfo.txt tmp/countryInfo.txt
+          mkdir -p pack/data
+          unzip -q tmp/cities1000.zip -d pack/data
+          awk -F '\t' 'BEGIN{OFS="\t"} !/^#/ && NF>=5 {print $1, $5}' tmp/countryInfo.txt > pack/data/country_codes.txt
+          cargo run --bin build_geonames -- pack
+          test -s pack/data/geonames.db
+          # The app reads only the database.
+          rm pack/data/cities1000.txt pack/data/country_codes.txt
+          pack Smriti-Places
+
+          # ONNX Runtime. Its archives hold the library under several names
+          # (links, which a zip would store as copies): one is enough.
+          ort="https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime"
+          runtime() { # <OS> <folder> <archive> <library> <sha256>
+            get "$ort-$3-${ORT_VER}.tgz" "tmp/$3.tgz" "$5"
+            tar -xzf "tmp/$3.tgz" -C tmp
+            mkdir -p "pack/libs/onnxruntime/$2"
+            cp -L "tmp/onnxruntime-$3-${ORT_VER}/lib/$4" "tmp/onnxruntime-$3-${ORT_VER}/LICENSE" "pack/libs/onnxruntime/$2/"
+            pack "Smriti-Runtime-$1"
+          }
+          runtime Linux linux linux-x64 libonnxruntime.so b6deea7f2e22c10c043019f294a0ea4d2a6c0ae52a009c34847640db75ec5580
+          runtime macOS macos osx-arm64 libonnxruntime.dylib 8182db0ebb5caa21036a3c78178f17fabb98a7916bdab454467c8f4cf34bcfdf
+          # Windows: the DirectML (GPU) build, pinned in the script.
+          pwsh -NoProfile -File scripts/setup_ort_windows.ps1 -OutputDir pack/libs/onnxruntime/windows
+          test -s pack/libs/onnxruntime/windows/onnxruntime.dll
+          test -s pack/libs/onnxruntime/windows/DirectML.dll
+          pack Smriti-Runtime-Windows
+
+          get "$MODELS_URL/smriti-planner-q4_k_m.gguf" pack/assistant/model.gguf \
+            407540409acd5b96c7a8c212aba832c98c53377ac38d9f2ac0e6652eaab317dd
+          echo "Qwen3.5-0.8B (Apache-2.0), fine-tuned by Smriti to write search plans." > pack/assistant/MODEL.txt
+          pack Smriti-Assistant-Model
+
+          llama="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin"
+          server() { # <OS> <archive> <server> <sha256>
+            get "$llama-$2" "tmp/$2" "$4"
+            rm -rf unpack && mkdir -p unpack pack/assistant
+            case "$2" in
+              *.zip) unzip -q "tmp/$2" -d unpack ;;
+              *) tar -xzf "tmp/$2" -C unpack ;;
+            esac
+            local found dir f
+            found="$(find unpack -name "$3" -type f | head -1)"
+            test -n "$found"
+            # The server and the libraries beside it, each under the one name
+            # it is loaded by (libllama.so.1): drop links to links, and put
+            # the library itself in place of the link to it.
+            dir="$(dirname "$found")"
+            for f in "$dir"/*; do
+              if [ -L "$f" ] && [ -L "$dir/$(readlink "$f")" ]; then rm "$f"; fi
+            done
+            for f in "$dir"/*; do
+              if [ -L "$f" ]; then mv -f "$dir/$(readlink "$f")" "$f"; fi
+            done
+            for f in "$dir"/*; do
+              case "$(basename "$f")" in
+                "$3"|*.dll|*.so|*.so.*|*.dylib) cp "$f" pack/assistant/ ;;
+              esac
+            done
+            f="$(find unpack -maxdepth 3 -iname 'LICENSE*' -type f | head -1)"
+            if [ -n "$f" ]; then cp "$f" pack/assistant/LICENSE-llama.cpp; fi
+            chmod +x "pack/assistant/$3"
+            pack "Smriti-Assistant-$1"
+          }
+          server Windows win-cpu-x64.zip llama-server.exe 8b4156e15bedbca7cc9b3c60ec27e11624bc74f9fcc6970eb47071905f9b1116
+          server macOS macos-arm64.tar.gz llama-server 13b33f7ce475c97b9030c3873a8d1d0bbbfee70544ea2d177395fb962edddd73
+          server Linux ubuntu-x64.tar.gz llama-server ccccd27421ff50287d7cccc4a6e333f519693cbe5077f2c6af333fc562b7457d
+
+          cd out
+          sha256sum -- *.zip > SHA256SUMS
+          ls -l
+
+      # A pre-release, so "latest" stays the app.
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" --title "Feature packs ($TAG)" \
+            --notes "Downloads for Smriti's optional features. The app fetches these itself; to install Smriti, see the [latest release](https://github.com/${{ github.repository }}/releases/latest)." \
+            out/*

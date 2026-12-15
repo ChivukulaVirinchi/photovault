@@ -49,18 +49,9 @@ pub async fn system_asset_setup_status() -> CommandResult<AssetSetupStatus> {
 pub async fn system_asset_download_size(args: AssetSetupArgs) -> CommandResult<u64> {
     let health = smriti::bootstrap::asset_health();
     let pack = if args.feature.needs_pack(&health) {
-        smriti::bootstrap::asset_download_source(args.feature)
+        smriti::bootstrap::asset_download_size(args.feature)
             .await
-            .map_err(|message| {
-                // Say plainly that the Assistant isn't published yet,
-                // rather than "something went wrong".
-                if args.feature == AssetFeature::Assistant {
-                    CommandError::MlUnavailable { reason: message }
-                } else {
-                    CommandError::Internal { message }
-                }
-            })?
-            .1
+            .map_err(|message| CommandError::Internal { message })?
     } else {
         0
     };

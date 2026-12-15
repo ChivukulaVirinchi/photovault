@@ -209,19 +209,11 @@ error when asked to decode one.
 See [`docs/BUILD.md`](docs/BUILD.md) for full setup details including the
 WSL + Windows development workflow.
 
-#### Packaging helpers
+#### Installers
 
 ```bash
-./scripts/release_local.sh ubuntu
-./scripts/release_local.sh linux-appimage
-./scripts/release_local.sh assets-pack
-./scripts/release_local.sh verify
-```
-
-Windows end-to-end local verification:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\release_local.ps1 -Mode full
+cd src-tauri
+cargo tauri build --features heic --bundles deb   # or rpm, appimage, dmg, nsis, msi
 ```
 
 The official release flow is CI-driven from git tags (`v*`) via
@@ -287,7 +279,7 @@ small contribution helps keep it maintained:
 > **Note on models.** The face detection + recognition models come from
 > [InsightFace](https://github.com/deepinsight/insightface). They are not
 > bundled in the installer: the opt-in one-click setup fetches
-> `Smriti-Assets.zip` (models, ONNX Runtime and the GeoNames database) from
+> them, ONNX Runtime and the GeoNames database from
 > this project's own GitHub releases, and the optional visual-search models
 > from the [`immich-app`](https://huggingface.co/immich-app) repository on
 > Hugging Face. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for

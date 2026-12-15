@@ -508,6 +508,8 @@ mod tests {
             "x86_64"
         ));
         assert!(!asset_matches_arch("Smriti.dmg", "x86_64"));
+        // The name release.yml gives the Windows installer.
+        assert!(asset_matches_arch("Smriti-Windows-x64-Setup.exe", "x86_64"));
     }
 
     #[test]

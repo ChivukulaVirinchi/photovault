@@ -25,7 +25,6 @@
 - [Build from Source](BUILD.md)
 - [Testing](TESTING.md)
 - [Release Checklist](RELEASE_CHECKLIST.md)
-- [Linux Release Guide](RELEASE_LINUX.md)
 - [Architecture Overview](architecture/overview.md)
 - [Database](architecture/database.md)
 - [Services](architecture/services.md)

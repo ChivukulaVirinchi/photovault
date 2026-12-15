@@ -18,13 +18,11 @@ pub const SETUP_ASSETS_HINT: &str =
 #[cfg(not(target_os = "windows"))]
 pub const SETUP_ASSETS_HINT: &str = "./scripts/setup_assets.sh";
 
-pub const ASSET_PACK_URL_DEFAULT: &str = concat!(
-    "https://github.com/ChivukulaVirinchi/photovault/releases/download/v",
-    env!("CARGO_PKG_VERSION"),
-    "/Smriti-Assets.zip"
-);
-const ASSET_PACK_LATEST_URL: &str =
-    "https://github.com/ChivukulaVirinchi/photovault/releases/latest/download/Smriti-Assets.zip";
+/// The packs behind the optional features. They have a release of their own,
+/// shared by app releases, because they change far less often: built by
+/// .github/workflows/assets.yml.
+const ASSET_PACKS_URL: &str =
+    "https://github.com/ChivukulaVirinchi/photovault/releases/download/assets-v1";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,32 +39,35 @@ pub enum AssetFeature {
 
 impl AssetFeature {
     pub fn needs_pack(self, health: &AssetHealth) -> bool {
-        match self {
-            Self::Assistant => !assistant_installed(),
-            Self::All => health.missing_any(),
-            Self::Faces => health.missing_face_models || health.missing_onnx_runtime,
-            Self::Visual => health.missing_onnx_runtime,
-            Self::Places => health.missing_geonames_db,
-        }
+        !self.missing_packs(health).is_empty()
     }
 
-    fn archive_name(self) -> &'static str {
-        match self {
-            Self::All => "Smriti-Assets.zip",
-            Self::Faces => "Smriti-Faces.zip",
-            Self::Visual => "Smriti-Runtime.zip",
-            Self::Places => "Smriti-Places.zip",
-            Self::Assistant => ASSISTANT_ARCHIVE,
+    /// The packs this feature still needs. No file is in two of them.
+    fn missing_packs(self, health: &AssetHealth) -> Vec<String> {
+        let mut packs = Vec::new();
+        if matches!(self, Self::All | Self::Faces) && health.missing_face_models {
+            packs.push("Smriti-Faces.zip".to_string());
         }
+        if matches!(self, Self::All | Self::Faces | Self::Visual) && health.missing_onnx_runtime {
+            packs.push(format!("Smriti-Runtime-{PACK_OS}.zip"));
+        }
+        if matches!(self, Self::All | Self::Places) && health.missing_geonames_db {
+            packs.push("Smriti-Places.zip".to_string());
+        }
+        if self == Self::Assistant && !assistant_installed() {
+            packs.push("Smriti-Assistant-Model.zip".to_string());
+            packs.push(format!("Smriti-Assistant-{PACK_OS}.zip"));
+        }
+        packs
     }
 }
 
 #[cfg(target_os = "windows")]
-const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-Windows.zip";
+const PACK_OS: &str = "Windows";
 #[cfg(target_os = "macos")]
-const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-macOS.zip";
+const PACK_OS: &str = "macOS";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const ASSISTANT_ARCHIVE: &str = "Smriti-Assistant-Linux.zip";
+const PACK_OS: &str = "Linux";
 
 #[cfg(windows)]
 const ASSISTANT_SERVER: &str = "llama-server.exe";
@@ -86,57 +87,62 @@ pub fn assistant_installed() -> bool {
         .any(|root| assistant_installed_in_root(root))
 }
 
-/// Probe only on an explicit setup surface, never on the startup path.
-/// Older releases have only the combined archive; disclose its real size.
-pub async fn asset_download_source(feature: AssetFeature) -> Result<(String, u64), String> {
-    // A pack on disk (SMRITI_ASSET_PACK_PATH) is what setup installs, so
-    // quote its size rather than asking the internet.
-    if let Ok(local) = std::env::var("SMRITI_ASSET_PACK_PATH")
-        .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_PATH"))
-    {
-        let size = std::fs::metadata(&local)
+/// `SMRITI_<name>`, or its name from before the rename.
+fn asset_env(name: &str) -> Option<String> {
+    std::env::var(format!("SMRITI_{name}"))
+        .or_else(|_| std::env::var(format!("PHOTOVAULT_{name}")))
+        .ok()
+}
+
+/// Where to get what `feature` still needs. SMRITI_ASSET_PACK_URL replaces
+/// the published packs with one holding everything.
+fn pack_urls(feature: AssetFeature) -> Vec<String> {
+    if let Some(url) = asset_env("ASSET_PACK_URL") {
+        return vec![url];
+    }
+    feature
+        .missing_packs(&asset_health())
+        .into_iter()
+        .map(|name| format!("{ASSET_PACKS_URL}/{name}"))
+        .collect()
+}
+
+/// How much setting up `feature` downloads, in bytes. Asks the internet, so
+/// only on an explicit setup surface, never on the startup path.
+pub async fn asset_download_size(feature: AssetFeature) -> Result<u64, String> {
+    // A pack on disk is what setup installs: quote its size.
+    if let Some(local) = asset_env("ASSET_PACK_PATH") {
+        return std::fs::metadata(&local)
             .map(|m| m.len())
-            .map_err(|e| format!("Failed to read SMRITI_ASSET_PACK_PATH {local}: {e}"))?;
-        return Ok((local, size));
+            .map_err(|e| format!("Failed to read SMRITI_ASSET_PACK_PATH {local}: {e}"));
     }
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut urls = Vec::new();
-    if feature != AssetFeature::All {
-        urls.push(ASSET_PACK_URL_DEFAULT.replace("Smriti-Assets.zip", feature.archive_name()));
-        urls.push(ASSET_PACK_LATEST_URL.replace("Smriti-Assets.zip", feature.archive_name()));
-    }
-    // The combined pack never holds the Assistant: don't quote its size,
-    // or download it, for the Assistant.
-    if feature != AssetFeature::Assistant {
-        urls.push(asset_pack_url());
-        urls.push(ASSET_PACK_LATEST_URL.to_string());
-    }
-    for url in urls {
-        if let Ok(response) = client.head(&url).send().await {
-            if response.status().is_success() {
-                if let Some(size) = response
+    let mut total = 0;
+    for url in pack_urls(feature) {
+        let size = client
+            .head(&url)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .ok()
+            .and_then(|response| {
+                response
                     .headers()
-                    .get(reqwest::header::CONTENT_LENGTH)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .filter(|n| *n > 0 && *n <= MAX_ASSET_PACK_DOWNLOAD_BYTES)
-                {
-                    return Ok((url, size));
-                }
-            }
-        }
+                    .get(reqwest::header::CONTENT_LENGTH)?
+                    .to_str()
+                    .ok()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|n| *n > 0 && *n <= MAX_ASSET_PACK_DOWNLOAD_BYTES)
+            .ok_or("Couldn't check the download size. Check your internet connection and retry.")?;
+        total += size;
     }
-    if feature == AssetFeature::Assistant {
-        return Err(
-            "The on-device Assistant isn't available to download yet. Check again after the next update."
-                .into(),
-        );
-    }
-    Err("Couldn't check the download size. Check your internet connection and retry.".into())
+    Ok(total)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -224,14 +230,6 @@ fn legacy_asset_install_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("photovault")
         .join("assets")
-}
-
-pub fn asset_pack_url() -> String {
-    // Read SMRITI_* first, fall back to the legacy PHOTOVAULT_*
-    // env name for one release worth of grace.
-    std::env::var("SMRITI_ASSET_PACK_URL")
-        .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_URL"))
-        .unwrap_or_else(|_| ASSET_PACK_URL_DEFAULT.to_string())
 }
 
 fn find_runtime_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -422,170 +420,122 @@ where
         )
     })?;
 
-    // Honour SMRITI_* env vars first, fall back to legacy PHOTOVAULT_*
-    // for one release worth of grace.
-    let local_path = std::env::var("SMRITI_ASSET_PACK_PATH")
-        .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_PATH"))
-        .ok();
-    let (archive_path, remove_archive_after) = if let Some(local_path) = local_path {
-        let path = PathBuf::from(&local_path);
-        let metadata = std::fs::metadata(&path).map_err(|e| {
-            format!(
-                "Failed to read SMRITI_ASSET_PACK_PATH {}: {}",
-                local_path, e
-            )
-        })?;
+    let local = asset_env("ASSET_PACK_PATH");
+    let remove_archives_after = local.is_none();
+    let mut archives = Vec::new();
+    if let Some(local) = local {
+        let metadata = std::fs::metadata(&local)
+            .map_err(|e| format!("Failed to read SMRITI_ASSET_PACK_PATH {local}: {e}"))?;
         if !metadata.is_file() || metadata.len() > MAX_ASSET_PACK_DOWNLOAD_BYTES {
             return Err("Local asset pack is not a file or exceeds the 1 GiB limit".to_string());
         }
-        (path, false)
+        archives.push(PathBuf::from(local));
     } else {
-        let primary_url = if feature == AssetFeature::All {
-            asset_pack_url()
-        } else {
-            asset_download_source(feature).await?.0
-        };
-        let fallback_url = if feature == AssetFeature::Assistant {
-            ASSET_PACK_LATEST_URL.replace("Smriti-Assets.zip", feature.archive_name())
-        } else {
-            std::env::var("SMRITI_ASSET_PACK_FALLBACK_URL")
-                .or_else(|_| std::env::var("PHOTOVAULT_ASSET_PACK_FALLBACK_URL"))
-                .unwrap_or_else(|_| ASSET_PACK_LATEST_URL.to_string())
-        };
-
-        let download_path = install_parent.join(format!(
-            ".smriti-assets-download-{}.zip",
-            std::process::id()
-        ));
+        let total = asset_download_size(feature).await?;
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .timeout(std::time::Duration::from_secs(30 * 60))
             .build()
             .map_err(|error| format!("Failed creating asset download client: {error}"))?;
-        let mut last_error = None;
-        let mut downloaded = false;
-        for url in [primary_url.as_str(), fallback_url.as_str()] {
-            let response = match client.get(url).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    last_error = Some(format!("request error from {}: {}", url, e));
-                    continue;
-                }
-            };
-
-            if !response.status().is_success() {
-                last_error = Some(format!("HTTP {} from {}", response.status(), url));
-                continue;
-            }
-
-            if response
-                .content_length()
-                .is_some_and(|length| length > MAX_ASSET_PACK_DOWNLOAD_BYTES)
-            {
-                last_error = Some(format!("asset pack from {} exceeds 1 GiB", url));
-                continue;
-            }
-
-            let mut output = match std::fs::File::create(&download_path) {
-                Ok(file) => file,
+        let mut before = 0;
+        for (n, url) in pack_urls(feature).into_iter().enumerate() {
+            let path = install_parent.join(format!(
+                ".smriti-assets-download-{}-{n}.zip",
+                std::process::id()
+            ));
+            archives.push(path.clone());
+            let mut on_bytes = |written| progress(before + written, Some(total));
+            match download_pack(&client, &url, &path, &mut on_bytes, cancel).await {
+                Ok(written) => before += written,
                 Err(error) => {
-                    last_error = Some(format!("cannot create download file: {}", error));
-                    break;
-                }
-            };
-            let total = response.content_length();
-            let mut stream = response.bytes_stream();
-            let mut hasher = Sha256::new();
-            let mut written = 0_u64;
-            let mut last_progress = std::time::Instant::now();
-            let mut stream_error = None;
-            while let Some(chunk) = stream.next().await {
-                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
-                    drop(output);
-                    let _ = std::fs::remove_file(&download_path);
-                    return Err("Setup cancelled. You can retry when ready.".into());
-                }
-                let chunk = match chunk {
-                    Ok(chunk) => chunk,
-                    Err(error) => {
-                        stream_error = Some(format!("body read error from {}: {}", url, error));
-                        break;
+                    for archive in &archives {
+                        let _ = std::fs::remove_file(archive);
                     }
-                };
-                written = written.saturating_add(chunk.len() as u64);
-                if written > MAX_ASSET_PACK_DOWNLOAD_BYTES {
-                    stream_error = Some(format!("asset pack from {} exceeds 1 GiB", url));
-                    break;
-                }
-                if let Err(error) = output.write_all(&chunk) {
-                    stream_error = Some(format!("download write failed: {}", error));
-                    break;
-                }
-                hasher.update(&chunk);
-                if last_progress.elapsed() >= std::time::Duration::from_millis(150) {
-                    progress(written, total);
-                    last_progress = std::time::Instant::now();
+                    if is_cancelled(cancel) {
+                        return Err(CANCELLED.into());
+                    }
+                    tracing::warn!("Asset pack download failed: {error}");
+                    return Err(
+                        "Couldn't download or verify feature files. Check your internet connection and retry.".into(),
+                    );
                 }
             }
-            drop(output);
-            if let Some(error) = stream_error {
-                last_error = Some(error);
-                let _ = std::fs::remove_file(&download_path);
-                continue;
-            }
-            if written == 0 {
-                last_error = Some(format!("empty response from {}", url));
-                let _ = std::fs::remove_file(&download_path);
-                continue;
-            }
-            // The pack carries a native library and ML models that will be
-            // loaded into the process: never install one that doesn't match
-            // the SHA256SUMS published with the same release.
-            let actual = format!("{:x}", hasher.finalize());
-            if let Err(error) = verify_release_checksum(&client, url, &actual).await {
-                last_error = Some(error);
-                let _ = std::fs::remove_file(&download_path);
-                continue;
-            }
-            progress(written, total);
-            downloaded = true;
-            break;
         }
-
-        if !downloaded {
-            tracing::warn!(
-                "Asset pack download failed: {}",
-                last_error.unwrap_or_default()
-            );
-            return Err(
-                "Couldn't download or verify feature files. Check your internet connection and retry.".into(),
-            );
-        }
-        (download_path, true)
-    };
-
-    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
-        if remove_archive_after {
-            let _ = std::fs::remove_file(&archive_path);
-        }
-        return Err("Setup cancelled. You can retry when ready.".into());
     }
 
     let install_root_for_worker = install_root.clone();
     let install_parent_for_worker = install_parent.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        install_downloaded_asset_pack(
-            &archive_path,
-            remove_archive_after,
+        let installed = install_downloaded_asset_packs(
+            &archives,
             &install_root_for_worker,
             &install_parent_for_worker,
             feature,
-        )
+        );
+        if remove_archives_after {
+            for archive in &archives {
+                let _ = std::fs::remove_file(archive);
+            }
+        }
+        installed
     })
     .await
     .map_err(|error| format!("Asset installation worker failed: {error}"))??;
 
     Ok(format!("Assets installed to {}", install_root.display()))
+}
+
+const CANCELLED: &str = "Setup cancelled. You can retry when ready.";
+
+fn is_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Download one pack to `path` and check it. Returns its size.
+async fn download_pack(
+    client: &reqwest::Client,
+    url: &str,
+    path: &Path,
+    on_bytes: &mut (dyn FnMut(u64) + Send),
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<u64, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|e| format!("request error from {url}: {e}"))?;
+    let mut output =
+        std::fs::File::create(path).map_err(|e| format!("cannot create download file: {e}"))?;
+    let mut stream = response.bytes_stream();
+    let mut hasher = Sha256::new();
+    let mut written = 0_u64;
+    let mut last_progress = std::time::Instant::now();
+    while let Some(chunk) = stream.next().await {
+        if is_cancelled(cancel) {
+            return Err(CANCELLED.into());
+        }
+        let chunk = chunk.map_err(|e| format!("body read error from {url}: {e}"))?;
+        written += chunk.len() as u64;
+        if written > MAX_ASSET_PACK_DOWNLOAD_BYTES {
+            return Err(format!("asset pack from {url} exceeds 1 GiB"));
+        }
+        output
+            .write_all(&chunk)
+            .map_err(|e| format!("download write failed: {e}"))?;
+        hasher.update(&chunk);
+        if last_progress.elapsed() >= std::time::Duration::from_millis(150) {
+            on_bytes(written);
+            last_progress = std::time::Instant::now();
+        }
+    }
+    drop(output);
+    // The packs carry native libraries and ML models that will be loaded
+    // into the process: never install one that doesn't match the SHA256SUMS
+    // published with the same release.
+    verify_release_checksum(client, url, &format!("{:x}", hasher.finalize())).await?;
+    on_bytes(written);
+    Ok(written)
 }
 
 /// Check `actual_sha256` against the `SHA256SUMS` file that sits next to
@@ -619,9 +569,8 @@ async fn verify_release_checksum(
     }
 }
 
-fn install_downloaded_asset_pack(
-    archive_path: &Path,
-    remove_archive_after: bool,
+fn install_downloaded_asset_packs(
+    archives: &[PathBuf],
     install_root: &Path,
     install_parent: &Path,
     feature: AssetFeature,
@@ -642,11 +591,13 @@ fn install_downloaded_asset_pack(
         .map_err(|e| format!("Failed creating asset staging directory: {e}"))?;
 
     let install_result: Result<(), String> = (|| {
-        extract_asset_archive(archive_path, &staging)?;
-        prepare_staged_feature_pack(&staging, feature)?;
-        // A legacy combined archive may contain other features. Install only
-        // what was requested and missing; never replace a runtime DLL in use.
+        for archive in archives {
+            extract_asset_archive(archive, &staging)?;
+        }
         let health = asset_health();
+        prepare_staged_feature_pack(&staging, feature, &health)?;
+        // A pack holding everything may contain other features. Install only
+        // what was requested and missing; never replace a runtime DLL in use.
         for (directory, needed) in [
             (
                 "libs",
@@ -678,9 +629,6 @@ fn install_downloaded_asset_pack(
     })();
 
     let cleanup_result = std::fs::remove_dir_all(&staging);
-    if remove_archive_after {
-        let _ = std::fs::remove_file(archive_path);
-    }
     install_result?;
     if let Err(error) = cleanup_result {
         tracing::warn!(
@@ -693,26 +641,13 @@ fn install_downloaded_asset_pack(
     Ok(())
 }
 
-#[cfg(test)]
-fn prepare_staged_asset_pack(staging: &Path) -> Result<(), String> {
-    prepare_staged_feature_pack(staging, AssetFeature::All)
-}
-
-fn prepare_staged_feature_pack(staging: &Path, feature: AssetFeature) -> Result<(), String> {
-    // v0.3.1's published pack accidentally contained GeoNames source text
-    // but no geonames.db. Repair that pack locally so one-click setup works
-    // for existing releases as well as corrected future ones.
-    let staged_geonames = staging.join("data").join("geonames.db");
-    if matches!(feature, AssetFeature::All | AssetFeature::Places)
-        && !crate::db::geonames::geonames_db_is_current(&staged_geonames)
-    {
-        let cities = staging.join("data").join("cities1000.txt");
-        let countries = staging.join("data").join("country_codes.txt");
-        if cities.is_file() && countries.is_file() {
-            crate::db::geonames::build_geonames_db(staging)?;
-        }
-    }
-
+/// Check that the download holds everything `feature` is missing, given
+/// what is already `installed`.
+fn prepare_staged_feature_pack(
+    staging: &Path,
+    feature: AssetFeature,
+    installed: &AssetHealth,
+) -> Result<(), String> {
     if feature == AssetFeature::Assistant {
         if !assistant_installed_in_root(staging) {
             return Err("Downloaded Assistant pack is incomplete.".to_string());
@@ -729,7 +664,12 @@ fn prepare_staged_feature_pack(staging: &Path, feature: AssetFeature) -> Result<
 
     // Validate this download itself. Looking across all candidate roots could
     // let an old development asset mask an incomplete release archive.
-    let health = asset_health_in_root(staging);
+    let staged = asset_health_in_root(staging);
+    let health = AssetHealth {
+        missing_face_models: installed.missing_face_models && staged.missing_face_models,
+        missing_onnx_runtime: installed.missing_onnx_runtime && staged.missing_onnx_runtime,
+        missing_geonames_db: installed.missing_geonames_db && staged.missing_geonames_db,
+    };
     if feature.needs_pack(&health) {
         return Err(format!(
             "Downloaded asset pack is incomplete. {}",
@@ -878,12 +818,31 @@ mod tests {
         assert!(path.ends_with(suffix));
     }
 
+    const NOTHING: AssetHealth = AssetHealth {
+        missing_face_models: true,
+        missing_onnx_runtime: true,
+        missing_geonames_db: true,
+    };
+
     #[test]
-    fn default_asset_pack_matches_running_app_version() {
-        assert!(ASSET_PACK_URL_DEFAULT.contains(&format!(
-            "/v{}/Smriti-Assets.zip",
-            env!("CARGO_PKG_VERSION")
-        )));
+    fn a_feature_downloads_only_the_packs_it_still_needs() {
+        let runtime = format!("Smriti-Runtime-{PACK_OS}.zip");
+        assert_eq!(
+            AssetFeature::All.missing_packs(&NOTHING),
+            ["Smriti-Faces.zip", &runtime, "Smriti-Places.zip"]
+        );
+        assert_eq!(AssetFeature::Visual.missing_packs(&NOTHING), [runtime]);
+        let with_runtime = AssetHealth {
+            missing_onnx_runtime: false,
+            ..NOTHING
+        };
+        assert_eq!(
+            AssetFeature::Faces.missing_packs(&with_runtime),
+            ["Smriti-Faces.zip"]
+        );
+        assert!(AssetFeature::All
+            .missing_packs(&AssetHealth::default())
+            .is_empty());
     }
 
     #[test]
@@ -923,7 +882,7 @@ mod tests {
     #[test]
     fn places_pack_does_not_require_models_or_runtime() {
         let temp = tempfile::tempdir().expect("tempdir");
-        assert!(prepare_staged_feature_pack(temp.path(), AssetFeature::Places).is_err());
+        assert!(prepare_staged_feature_pack(temp.path(), AssetFeature::Places, &NOTHING).is_err());
         let data = temp.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("country_codes.txt"), "ZZ\tTest Country\n").unwrap();
@@ -931,8 +890,15 @@ mod tests {
             "{id}\tCity {id}\tCity {id}\t\t1.0\t2.0\tP\tPPL\tZZ\t\t\t\t\t\t{id}\t\t\tUTC\t2026-01-01\n"
         )).collect::<String>();
         std::fs::write(data.join("cities1000.txt"), cities).unwrap();
-        prepare_staged_feature_pack(temp.path(), AssetFeature::Places).unwrap();
-        assert!(prepare_staged_feature_pack(temp.path(), AssetFeature::Faces).is_err());
+        crate::db::geonames::build_geonames_db(temp.path()).unwrap();
+        prepare_staged_feature_pack(temp.path(), AssetFeature::Places, &NOTHING).unwrap();
+        assert!(prepare_staged_feature_pack(temp.path(), AssetFeature::All, &NOTHING).is_err());
+        // What is already installed needn't be in the download.
+        let rest = AssetHealth {
+            missing_geonames_db: true,
+            ..AssetHealth::default()
+        };
+        prepare_staged_feature_pack(temp.path(), AssetFeature::All, &rest).unwrap();
     }
 
     #[test]
@@ -944,39 +910,5 @@ mod tests {
             .expect("runtime marker");
 
         assert_eq!(onnx_runtime_path_in_root(temp.path()), None);
-    }
-
-    #[test]
-    fn repairs_published_pack_with_geonames_sources_but_no_database() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let root = temp.path();
-        let data = root.join("data");
-        let models = root.join("models");
-        let runtime_dir = if let Some(platform_dir) = ort_platform_dir() {
-            root.join("libs").join("onnxruntime").join(platform_dir)
-        } else {
-            root.join("libs").join("onnxruntime")
-        };
-        std::fs::create_dir_all(&data).expect("data");
-        std::fs::create_dir_all(&models).expect("models");
-        std::fs::create_dir_all(&runtime_dir).expect("runtime");
-        std::fs::write(data.join("country_codes.txt"), "ZZ\tTest Country\n").expect("countries");
-        let mut cities = String::new();
-        for id in 1..=1_001 {
-            cities.push_str(&format!(
-                "{id}\tCity {id}\tCity {id}\t\t1.0\t2.0\tP\tPPL\tZZ\t\t\t\t\t\t{id}\t\t\tUTC\t2026-01-01\n"
-            ));
-        }
-        std::fs::write(data.join("cities1000.txt"), cities).expect("cities");
-        let marker = vec![0_u8; MIN_BINARY_ASSET_BYTES as usize];
-        std::fs::write(models.join("scrfd_10g_bnkps.onnx"), &marker).expect("detector");
-        std::fs::write(models.join("adaface_ir101_webface12m.onnx"), &marker).expect("embedder");
-        std::fs::write(runtime_dir.join(ORT_LIB_NAME), marker).expect("runtime");
-
-        prepare_staged_asset_pack(root).expect("repair and validate pack");
-
-        assert!(crate::db::geonames::geonames_db_is_current(
-            &data.join("geonames.db")
-        ));
     }
 }

@@ -155,7 +155,7 @@ npm run check --prefix src-ui
 Run broader checks only when the work is complete or before a commit/push:
 
 ```bash
-scripts/ci_local.sh ci
+scripts/ci_local.sh
 ```
 
 Do not set a one-off `CARGO_TARGET_DIR` unless there is a lock/contention
@@ -204,7 +204,7 @@ Before pushing any commit to remote, the local workspace must pass the local CI
 preflight:
 
 ```bash
-scripts/ci_local.sh ci
+scripts/ci_local.sh
 ```
 
 Do not push if these fail. Full suites belong at the end of the task; focused

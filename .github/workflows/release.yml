@@ -1,19 +1,40 @@
 name: Release
 
-# Tauri-based release pipeline. Replaces the iced-era cargo-deb / WiX
-# matrix; Tauri's bundler now produces .deb, .AppImage, .msi, .dmg
-# directly from `tauri build`.
+# A `v*` tag builds the installers and drafts a GitHub release holding each
+# of them once, with SHA256SUMS. Run by hand it only builds them, to try
+# out: they are attached to the run and no release is made.
+#
+# The optional feature packs (models, ONNX Runtime, place names, Assistant)
+# change far less often and have a release of their own: see assets.yml.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  check:
+    name: Ready to release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: The tag is the app's version and its feature packs exist
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          for v in "$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)" \
+                   "$(jq -r .version src-tauri/tauri.conf.json)"; do
+            test "v$v" = "$GITHUB_REF_NAME" || { echo "::error::Version is $v, tag is $GITHUB_REF_NAME"; exit 1; }
+          done
+          packs="$(grep -oE 'https://[^"]*/releases/download/assets-v[0-9]+' src/bootstrap.rs)"
+          curl -fsSL "$packs/SHA256SUMS" || { echo "::error::No feature packs at $packs. Run the Feature packs workflow and publish its draft first."; exit 1; }
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: check
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,29 +47,25 @@ jobs:
             # link the heic build path.
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            heic_flag: "--features heic"
+            bundles: deb,rpm,appimage
           - platform: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
-            heic_flag: "--features heic"
+            bundles: dmg
           - platform: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            # libheif comes from vcpkg as a static, decode-only build (see
-            # "Install Windows deps"), so no extra DLLs ship.
-            heic_flag: "--features heic"
+            # The MSI is kept for people who installed with it: the in-app
+            # updater gives them the next one.
+            bundles: nsis,msi
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "./ -> target"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -101,248 +118,80 @@ jobs:
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
           "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
 
-      - name: Install frontend dependencies
-        run: npm ci --prefix src-ui
-
-      # Build once from the repository root. The release-only Tauri override
-      # below disables the normal hook because tauri-action also runs from
-      # here, while local Tauri commands run it relative to `src-tauri/`.
       - name: Build frontend
-        run: npm run build --prefix src-ui
+        run: |
+          npm ci --prefix src-ui
+          npm run build --prefix src-ui
 
-      - name: Build with Tauri
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: src-tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "Smriti ${{ github.ref_name }}"
-          releaseBody: |
-            ## Installing unsigned builds
+      # tauri.release.conf.json turns off Tauri's own frontend build: done above.
+      - name: Build installers
+        working-directory: src-tauri
+        run: npx --yes @tauri-apps/cli@2 build --ci --config tauri.release.conf.json --target ${{ matrix.target }} --features heic --bundles ${{ matrix.bundles }}
 
-            Smriti does not have Windows/macOS signing certificates yet.
-
-            - **Windows:** if SmartScreen shows “Windows protected your PC”, click **More info → Run anyway**, then approve **Install anyway** or UAC if prompted.
-            - **macOS:** try opening Smriti once, then use **System Settings → Privacy & Security → Open Anyway** if Gatekeeper blocks it.
-
-            Download only from this GitHub release and verify against the attached `SHA256SUMS` file.
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          args: --config tauri.release.conf.json --target ${{ matrix.target }} ${{ matrix.heic_flag }}
-
-  assets-pack:
-    name: Build asset pack
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install asset builder dependencies
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - name: Download ONNX models + GeoNames + ORT
+      # Names without a version, so links to them stay good. The in-app
+      # updater picks by ending and by "x64" or "Apple-Silicon": keep both.
+      - name: Collect installers
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p assets-pack/models assets-pack/data \
-                   assets-pack/libs/onnxruntime/linux \
-                   assets-pack/libs/onnxruntime/windows \
-                   assets-pack/libs/onnxruntime/macos
+          mkdir installers
+          take() {
+            local found=(target/${{ matrix.target }}/release/bundle/$1)
+            test "${#found[@]}" = 1 && test -f "${found[0]}" || { echo "::error::Expected one $1, found: ${found[*]}"; exit 1; }
+            cp "${found[0]}" "installers/$2"
+          }
+          case "${{ matrix.platform }}" in
+            linux-x64)
+              take 'deb/*.deb' Smriti-Ubuntu-Debian-x64.deb
+              take 'rpm/*.rpm' Smriti-Linux-x64.rpm
+              take 'appimage/*.AppImage' Smriti-Linux-x64.AppImage ;;
+            macos-arm64)
+              take 'dmg/*.dmg' Smriti-macOS-Apple-Silicon.dmg ;;
+            windows-x64)
+              take 'nsis/*-setup.exe' Smriti-Windows-x64-Setup.exe
+              take 'msi/*.msi' Smriti-Windows-x64.msi ;;
+          esac
+          ls -l installers
 
-          # Face models (Hugging Face mirror — same as scripts/setup_assets.sh)
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o assets-pack/models/scrfd_10g_bnkps.onnx \
-            https://huggingface.co/MonsterMMORPG/tools/resolve/main/scrfd_10g_bnkps.onnx
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o assets-pack/models/adaface_ir101_webface12m.onnx \
-            "https://drive.usercontent.google.com/download?id=1dgMFOASKnaujQcCL4sSYkKOkBrmXUUU1&export=download&confirm=t"
-
-          # GeoNames cities1000 + country codes
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o /tmp/cities1000.zip \
-            https://download.geonames.org/export/dump/cities1000.zip
-          unzip -o /tmp/cities1000.zip -d assets-pack/data/
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o /tmp/countryInfo.txt \
-            https://download.geonames.org/export/dump/countryInfo.txt
-          awk -F '\t' 'BEGIN{OFS="\t"} !/^#/ && NF>=5 {print $1, $5}' \
-            /tmp/countryInfo.txt > assets-pack/data/country_codes.txt
-
-          # Build the SQLite database that the installed application reads.
-          # Shipping only the source text made the one-click installer finish
-          # with GeoNames still reported missing.
-          cargo run --bin build_geonames -- assets-pack
-          test -s assets-pack/data/geonames.db
-          # The application consumes the SQLite DB. Keep source text out of
-          # the final download to reduce first-run transfer and disk usage.
-          rm assets-pack/data/cities1000.txt assets-pack/data/country_codes.txt
-
-          # ONNX Runtime — Linux x64 .so
-          ORT_VER=1.23.0
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o /tmp/ort-linux.tgz \
-            "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz"
-          mkdir -p /tmp/ort-linux
-          tar -xzf /tmp/ort-linux.tgz -C /tmp/ort-linux
-          cp /tmp/ort-linux/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so* \
-             assets-pack/libs/onnxruntime/linux/
-
-          # GPU-capable Windows package, including DirectML and license files.
-          pwsh -NoProfile -File scripts/setup_ort_windows.ps1 \
-            -OutputDir assets-pack/libs/onnxruntime/windows
-
-          # ONNX Runtime — macOS arm64 (the architecture shipped above)
-          curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors \
-            -o /tmp/ort-macos.tgz \
-            "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-osx-arm64-${ORT_VER}.tgz"
-          mkdir -p /tmp/ort-macos
-          tar -xzf /tmp/ort-macos.tgz -C /tmp/ort-macos
-          cp /tmp/ort-macos/onnxruntime-osx-arm64-${ORT_VER}/lib/libonnxruntime*.dylib \
-             assets-pack/libs/onnxruntime/macos/
-
-          # Fail the release before upload if the pack contract is incomplete.
-          test -s assets-pack/models/scrfd_10g_bnkps.onnx
-          test -s assets-pack/models/adaface_ir101_webface12m.onnx
-          test -s assets-pack/libs/onnxruntime/linux/libonnxruntime.so
-          test -s assets-pack/libs/onnxruntime/windows/onnxruntime.dll
-          test -s assets-pack/libs/onnxruntime/windows/DirectML.dll
-          test -s assets-pack/libs/onnxruntime/windows/onnxruntime_providers_shared.dll
-          test -n "$(find assets-pack/libs/onnxruntime/macos -name 'libonnxruntime*.dylib' -print -quit)"
-
-      - name: Zip pack
-        run: |
-          cd assets-pack
-          zip -r ../Smriti-Assets.zip .
-          zip -r ../Smriti-Faces.zip models libs
-          zip -r ../Smriti-Runtime.zip libs
-          zip -r ../Smriti-Places.zip data
       - uses: actions/upload-artifact@v4
         with:
-          name: smriti-assets
-          path: Smriti-*.zip
-
-  # The on-device Assistant, one pack per OS: llama.cpp's server (pinned
-  # release) and the planner model trained in eval/assistant. Skipped, not
-  # failed, while no model is published at PLANNER_URL.
-  assistant-pack:
-    name: Build Assistant packs
-    runs-on: ubuntu-24.04
-    env:
-      LLAMA_TAG: b12909
-      PLANNER_URL: https://github.com/ChivukulaVirinchi/photovault/releases/download/assistant-model-v1/smriti-planner-q4_k_m.gguf
-    steps:
-      - name: Build packs
-        run: |
-          set -euo pipefail
-          if ! curl -fsSL --retry 6 --retry-delay 2 -o model.gguf "$PLANNER_URL"; then
-            echo "::warning::No planner model at $PLANNER_URL; Assistant packs skipped."
-            exit 0
-          fi
-          test "$(head -c 4 model.gguf)" = "GGUF"
-          base="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin"
-          for os in Windows macOS Linux; do
-            case "$os" in
-              Windows) url="$base-win-cpu-x64.zip"; server=llama-server.exe ;;
-              macOS)   url="$base-macos-arm64.tar.gz"; server=llama-server ;;
-              Linux)   url="$base-ubuntu-x64.tar.gz"; server=llama-server ;;
-            esac
-            rm -rf unpack "pack-$os" && mkdir -p unpack "pack-$os/assistant"
-            curl -fsSL --retry 6 --retry-delay 2 -o "llama-$os" "$url"
-            case "$url" in
-              *.zip) unzip -q "llama-$os" -d unpack ;;
-              *)     tar -xzf "llama-$os" -C unpack ;;
-            esac
-            found="$(find unpack -name "$server" -type f | head -1)"
-            test -n "$found"
-            # The server and the libraries beside it.
-            dir="$(dirname "$found")"
-            for f in "$dir"/*; do
-              case "$(basename "$f")" in
-                "$server"|*.dll|*.so|*.so.*|*.dylib) cp -P "$f" "pack-$os/assistant/" ;;
-              esac
-            done
-            lic="$(find unpack -maxdepth 3 -iname 'LICENSE*' -type f | head -1)"
-            if [ -n "$lic" ]; then cp "$lic" "pack-$os/assistant/LICENSE-llama.cpp"; fi
-            cp model.gguf "pack-$os/assistant/model.gguf"
-            {
-              echo "Smriti's on-device Assistant."
-              echo "llama-server: llama.cpp ${LLAMA_TAG} (MIT, see LICENSE-llama.cpp)."
-              echo "model.gguf: Qwen3.5-0.8B (Apache-2.0), fine-tuned by Smriti to write search plans."
-            } > "pack-$os/assistant/README.txt"
-            chmod +x "pack-$os/assistant/$server"
-            (cd "pack-$os" && zip -qr "../Smriti-Assistant-$os.zip" assistant)
-          done
-          ls -l Smriti-Assistant-*.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: smriti-assistant
-          path: Smriti-Assistant-*.zip
-          if-no-files-found: ignore
+          name: installers-${{ matrix.platform }}
+          path: installers/*
+          compression-level: 0
 
   release:
-    name: Attach asset pack to release
-    needs: [build, assets-pack, assistant-pack]
+    name: Draft the release
+    if: github.ref_type == 'tag'
+    needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: smriti-*
+          pattern: installers-*
           merge-multiple: true
-      - name: Upload asset pack to release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: Smriti-*.zip
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-      # Renames Tauri's versioned installers (Smriti_0.6.0_x64-setup.exe, ...)
-      # to stable names and removes the originals, so each installer is on the
-      # release once. The in-app updater and the website match either naming.
-      - name: Give installers stable, human-readable names
+          path: installers
+      - name: Draft the release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir native-assets stable-assets
-          gh release download "${GITHUB_REF_NAME}" --dir native-assets \
-            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' \
-            --pattern '*.deb' --pattern '*.AppImage' --pattern '*.rpm'
-          native=()
+          cat > notes.md <<'EOF'
+          ## Installing unsigned builds
 
-          copy_one() {
-            local target="$1" pattern="$2"
-            mapfile -t matches < <(find native-assets -maxdepth 1 -type f -name "$pattern" | sort)
-            if [ "${#matches[@]}" -ne 1 ]; then
-              echo "Expected exactly one $pattern artifact, found ${#matches[@]}" >&2
-              exit 1
-            fi
-            cp "${matches[0]}" "stable-assets/$target"
-            native+=("$(basename "${matches[0]}")")
-          }
+          Smriti does not have Windows/macOS signing certificates yet.
 
-          copy_one Smriti-Windows-Setup.exe '*_x64-setup.exe'
-          copy_one Smriti-Windows-x64.msi '*_x64_en-US.msi'
-          copy_one Smriti-macOS-Apple-Silicon.dmg '*_aarch64.dmg'
-          copy_one Smriti-Ubuntu-Debian-x64.deb '*_amd64.deb'
-          copy_one Smriti-Linux-x64.AppImage '*_amd64.AppImage'
-          copy_one Smriti-Linux-x64.rpm '*-1.x86_64.rpm'
-          gh release upload "${GITHUB_REF_NAME}" stable-assets/* --clobber
-          for name in "${native[@]}"; do
-            gh release delete-asset "${GITHUB_REF_NAME}" "$name" --yes
-          done
-      - name: Attach release checksums
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir release-assets
-          gh release download "${GITHUB_REF_NAME}" --dir release-assets
-          (
-            cd release-assets
-            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' \
-              | sort -z \
-              | xargs -0 sha256sum
-          ) > SHA256SUMS
-          test -s SHA256SUMS
-          gh release upload "${GITHUB_REF_NAME}" SHA256SUMS --clobber
+          - **Windows:** if SmartScreen shows “Windows protected your PC”, click **More info → Run anyway**, then approve **Install anyway** or UAC if prompted.
+          - **macOS:** try opening Smriti once, then use **System Settings → Privacy & Security → Open Anyway** if Gatekeeper blocks it.
+
+          Download only from this GitHub release and verify against the attached `SHA256SUMS` file.
+          EOF
+          cd installers
+          sha256sum -- * > ../SHA256SUMS
+          cat ../SHA256SUMS
+          pre=()
+          case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${pre[@]}" \
+            --title "Smriti $GITHUB_REF_NAME" --notes-file ../notes.md ./* ../SHA256SUMS

@@ -45,7 +45,7 @@ bottom.
 
 ## Verification
 
-- [ ] `scripts/ci_local.sh ci` passed locally
+- [ ] `scripts/ci_local.sh` passed locally
 - [ ] `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
       all green
 - [ ] If you changed UI behaviour: manually smoke-tested the affected

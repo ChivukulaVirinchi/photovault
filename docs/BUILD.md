@@ -113,7 +113,8 @@ fresh Ubuntu runner for every `v*` tag.
 For a local `.deb` build through the same Tauri path as CI:
 
 ```bash
-./scripts/release_local.sh ubuntu
+cd src-tauri
+cargo tauri build --features heic --bundles deb   # or rpm, appimage
 ```
 
 Output:
@@ -177,48 +178,11 @@ MSI installs the core app. Optional assets are installed separately.
 - GUI linking errors on Linux: install missing Wayland/X11 dev packages listed above.
 - Slow Windows builds on UNC path: expected; primary development should happen in WSL.
 
-## Local installer verification scripts
+## Releasing
 
-Linux/macOS shell:
-
-```bash
-./scripts/verify_installers_local.sh
-```
-
-Windows PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\release_local.ps1 -Mode full
-```
-
-These scripts summarize installer packaging status locally before you create release tags.
-
-Mandatory push gate before any `git push`:
-
-```bash
-cargo fmt --all --check
-cargo clippy --all-targets
-cargo test --no-run
-```
-
-## Automated release orchestration (draft-only publish flow)
-
-From Windows PowerShell, once local checks are green:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\release_publish.ps1 -Version v0.1.0-rc3 -RunLocalChecks -Wait
-```
-
-Behavior:
-
-- validates repo state and branch sync
-- optionally runs local verification first
-- creates and pushes the release tag
-- waits for `release.yml` workflow
-- verifies expected assets in the GitHub draft release
-- prints draft release URL for manual publish
-
-By design, this script does **not** auto-publish the release.
+See the [release checklist](RELEASE_CHECKLIST.md). To try every platform's
+installers without releasing, run the **Release** workflow by hand from the
+Actions tab: it attaches them to the run.
 
 ## Asset installer URL behavior
 
@@ -228,8 +192,10 @@ In-app optional asset installation resolves in this order:
    `PHOTOVAULT_ASSET_PACK_PATH` is also accepted)
 2. `SMRITI_ASSET_PACK_URL` (custom URL override; legacy
    `PHOTOVAULT_ASSET_PACK_URL` is also accepted)
-3. version-pinned release URL (`.../releases/download/v<app-version>/Smriti-Assets.zip`)
-4. latest published release fallback (`.../releases/latest/download/Smriti-Assets.zip`)
+3. the packs the feature still needs, from the `assets-v1` release
+   (`ASSET_PACKS_URL` in `src/bootstrap.rs`)
+
+A pack given by 1 or 2 must hold everything the feature needs.
 
 If you are testing locally before publishing a release, set
 `SMRITI_ASSET_PACK_PATH`.

@@ -1,22 +1,9 @@
 # Smriti Release Checklist
 
 A tick-off list of everything that needs to happen outside the code
-before tagging a release. The pipeline is Tauri-bundler based —
-`cargo tauri build` produces `.deb`, `.AppImage`, `.msi`, `.dmg` from
-the same `tauri.conf.json` and the GitHub Actions workflow at
-`.github/workflows/release.yml` runs that on every `v*` tag push.
-
-Two ways to cut a release:
-
-- **Automated (recommended for rc + stable):**
-  `scripts/release.ps1 v0.2.0-rc.3` (Windows) or
-  `scripts/release.sh v0.2.0-rc.3` (Linux/macOS).
-  Bumps every manifest, commits, pushes, tags, pushes the tag.
-  See [Automated release](#automated-release) below.
-- **Manual:** follow the [Per-release checklist](#per-release-checklist).
-  Use this when the automation isn't appropriate (e.g. you want a
-  bespoke commit message, you're amending a previous release, or
-  you're publishing from a non-master branch).
+before tagging a release. `scripts/release.sh` sets the version, commits,
+tags and pushes; the tag starts `.github/workflows/release.yml`, which
+builds the installers and drafts the GitHub release.
 
 ---
 
@@ -57,49 +44,27 @@ side). That format is not strict SemVer and confuses tooling — prefer
 
 ---
 
-## Automated release
+## Feature packs
 
-The fastest path. One command:
+The downloads behind the optional features (models, ONNX Runtime, place
+names, Assistant) are in a release of their own, `assets-v1`, which app
+releases share. A tag doesn't rebuild them, and fails early if they are not
+published.
 
-```powershell
-# Windows
-scripts\release.ps1 v0.2.0-rc.3
-```
-
-```bash
-# Linux / macOS
-./scripts/release.sh v0.2.0-rc.3
-```
-
-What it does, in order:
-
-1. Validates the version format.
-2. Validates working tree is clean, on master, in sync with origin.
-3. Rewrites `[package] version` in `Cargo.toml`.
-4. Rewrites `"version"` in `src-tauri/tauri.conf.json`.
-5. Runs `cargo update -p smriti` to refresh `Cargo.lock`.
-6. Shows the diff and pauses for confirmation.
-7. Commits `chore(release): vX.Y.Z` and pushes to master.
-8. Creates `vX.Y.Z` annotated tag and pushes it.
-9. Prints the URL of the running `release.yml` workflow.
-
-Flags:
-
-- `-DryRun` (PS) / `--dry-run` (sh) — show what would change without
-  modifying anything.
-- `-NoTag` (PS) / `--no-tag` (sh) — bump + commit + push only,
-  skip the tag (useful when you want to make additional changes
-  before tagging).
-- `-AllowDirty` — proceed even if the working tree has uncommitted
-  changes. Default is to refuse.
-
-After the script finishes, see [Post-tag steps](#post-tag-steps).
+- Models live in the `models-v1` release, as plain files:
+  `scrfd_10g_bnkps.onnx`, `adaface_ir101_webface12m.onnx`,
+  `smriti-planner-q4_k_m.gguf`. Their checksums are in
+  `.github/workflows/assets.yml`.
+- When a pack's contents change: run the **Feature packs** workflow with
+  the next tag (`assets-v2`), publish its draft as a pre-release, so that
+  "latest" stays the app, and put the tag in `ASSET_PACKS_URL` in
+  `src/bootstrap.rs`.
+- Never delete an older `assets-*` release, or `Smriti-*.zip` from v0.5.0 and
+  earlier: installed versions of the app download from them.
 
 ---
 
 ## Per-release checklist
-
-Use this if you're doing it by hand.
 
 ### 1. Pre-flight
 
@@ -108,7 +73,6 @@ Use this if you're doing it by hand.
 - [ ] `cargo test -p smriti -p smriti-tauri`
 - [ ] `npm run check --prefix src-ui` and `npm run test --prefix src-ui`
 - [ ] `npm run build --prefix src-ui` produces a clean `dist/`.
-- [ ] `cargo tauri build` produces a working bundle locally.
 - [ ] Manual smoke test of the dev build: open a library, scan a
       folder, verify thumbnails / faces / map / search all render.
 - [ ] **Local Rust matches CI's stable** — `rustup update stable` if
@@ -116,47 +80,31 @@ Use this if you're doing it by hand.
       that older local toolchains miss; CI is on whatever stable was
       published last.
 
-### 2. Bump the version
+- [ ] Run the CI workflow by hand on `master` (Actions > CI > Run workflow)
+      and wait for it to pass. Pushes check only Linux and Windows; this run
+      adds macOS, the oldest supported Rust and the Nix build.
 
-Update both files in lock-step:
+### 2. Release
 
-- [ ] `Cargo.toml` — `[package] version`
-- [ ] `src-tauri/tauri.conf.json` — `"version"`
-- [ ] `cargo update -p smriti` → updates `Cargo.lock`
+- [ ] `scripts/release.sh X.Y.Z` (Git Bash on Windows). It shows the
+      version change and asks before it commits, tags and pushes.
 
-Commit with `chore(release): vX.Y.Z`.
+The workflow builds each installer once, under a name without a version:
+`Smriti-Windows-x64-Setup.exe`, `Smriti-Windows-x64.msi`,
+`Smriti-macOS-Apple-Silicon.dmg`, `Smriti-Ubuntu-Debian-x64.deb`,
+`Smriti-Linux-x64.rpm`, `Smriti-Linux-x64.AppImage`. The website and the
+in-app updater look for these names, and the updater needs the `x64` or
+`Apple-Silicon` in them. The MSI is there for people who installed with it.
 
-### 3. Push the bump
-
-- [ ] `git push origin master`
-
-### 4. Tag and push the tag
-
-- [ ] `git tag -a vX.Y.Z -m "Smriti vX.Y.Z"`
-- [ ] `git push origin vX.Y.Z`
-
-The `v*` tag triggers `.github/workflows/release.yml`, which:
-
-- Builds Linux (`.deb`, `.AppImage`), Windows (`.msi`), and macOS
-  (`.dmg`) via the Tauri bundler.
-- Builds the optional `Smriti-Assets.zip` (face models + GeoNames +
-  ORT).
-- Renames every installer to a stable download name
-  (`Smriti-Windows-Setup.exe`, `Smriti-macOS-Apple-Silicon.dmg`,
-  `Smriti-Ubuntu-Debian-x64.deb`, plus the MSI, AppImage and RPM) and
-  removes Tauri's versioned originals, so each installer is attached once.
-  The website and the in-app updater match these names.
-- Drafts a GitHub release with all artifacts attached.
-
-### 5. Post-tag steps
+### 3. Check the draft
 
 While the workflow runs (~15–30 minutes):
 
 - [ ] Watch the workflow at **Actions → Release → run for vX.Y.Z**.
       Every job must be green.
 - [ ] Once drafted, open **Releases → vX.Y.Z (Draft)** and confirm:
-  - All expected artifacts attached (matrix output × 3 OSes + assets pack).
-  - `SHA256SUMS` file is attached and lists every artifact.
+  - The six installers are attached, once each.
+  - `SHA256SUMS` file is attached and lists every installer.
   - Release notes state that Windows/macOS builds are currently unsigned and
     give the exact **More info → Run anyway** / **Open Anyway** install path.
 
@@ -190,9 +138,6 @@ While the workflow runs (~15–30 minutes):
 - [ ] Verify installer/update failure paths and trusted signing.
       Signing keys/certificates require maintainer setup; unsigned
       checksums alone do not establish authenticity.
-- [ ] Run the CI workflow by hand on `master` (Actions > CI > Run workflow)
-      and wait for it to pass. Pushes check only Linux and Windows; this run
-      adds macOS, the oldest supported Rust and the Nix build.
 - [ ] Confirm hosted dependency-audit jobs pass. The local CI script
       does not run Rust advisory/license audits.
 
@@ -200,30 +145,17 @@ Decoder timeout checks are cooperative: they cannot interrupt a native
 decoder inside a call. Include corrupt/oversized media in native testing;
 do not interpret a timeout setting as process isolation.
 
-### 6. Publish
+### 4. Publish
 
 - [ ] Edit the draft release. Write release notes summarising what
       changed (see `CHANGELOG.md`).
 - [ ] Click **Publish release**.
 
-### 7. Announce
+### 5. Announce
 
 - [ ] GitHub Discussions post.
 - [ ] (Stable only) `r/selfhosted`, `r/privacy`, Hacker News if
       it's a significant release. Skip for rc.
-
----
-
-## Release automation
-
-Releases are tag-driven. Commit the version bump directly on `master`,
-then push the matching `vX.Y.Z` tag. The tag triggers
-`.github/workflows/release.yml`, which builds and uploads the official
-artifacts.
-
-Do not use a GitHub Actions job to open a release PR for version bumps.
-This repository keeps release ownership on `master` + tags so manual
-patch releases and rc releases follow the same path.
 
 ---
 
@@ -272,18 +204,3 @@ patch releases and rc releases follow the same path.
 - **Bundling InsightFace model weights** — they're downloaded by the
   user's own setup script. Each user's terms come from the upstream
   project, not Smriti.
-
----
-
-## Related scripts
-
-- `scripts/release.ps1` / `scripts/release.sh` — the automation
-  described in [Automated release](#automated-release).
-- `scripts/release_publish.ps1` — older, more thorough version that
-  also drives `gh` to watch the workflow and verify artifacts. Does
-  NOT bump versions; assumes you've already done that. Useful when
-  you want to monitor the build from the terminal.
-- `scripts/release_local.ps1` / `scripts/release_local.sh` — runs
-  the release build locally for smoke testing before tagging.
-- `scripts/ci_local.sh` — runs the full CI gate locally
-  (`fmt + clippy + test + frontend`).
