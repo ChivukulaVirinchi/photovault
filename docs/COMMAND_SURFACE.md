@@ -762,13 +762,26 @@ use their poster thumbnail, so thumbnail generation must have run first.
 | Command | Args | Returns |
 |---|---|---|
 | `journeys.list` | `{}` | `Vec<JourneySummary>` | every journey, newest first: title, dates, days, km, highest point, cover, a sketch of the route and its bounds |
-| `journeys.get` | `{ id: String }` | `JourneyDto` | one journey's route: stops, segments (track / unknown / flight), every photo placed (estimated where it has no location), day chapters, stats and the named people in it |
+| `journeys.get` | `{ id: String }` | `Route` | one journey's route: stops, flights (`{ from, to, way }`: the photos each was between, and its line as `[lon, lat]` points), every photo placed (estimated where it has no location, or was taken on a flight), day chapters, stats and the named people in it (`people`: `{ id, name, photo_count }`) |
 | `journeys.for_photos` | `{ photo_ids: Vec<i64> }` | `Option<String>` | the journey at least 60% of these photos (and 5 or more) belong to, for a Relive button on an album or memory |
+| `journeys.road` | `{ id: String, ask: bool }` | `Option<Vec<Road>>` | the road across each gap between photos ≥3 km apart, `{ from, to, way }` as `[lon, lat]`: the kept trace, or with `ask` (the user turned **Roads** on) traced by the OpenStreetMap route service from each gap's ends rounded to ~1 km, flights left out; None when not traced |
 
 Journeys are found once per library state on a connection of their own and
 kept until photos are added, removed or located, or the home set in
 Settings changes. Journey ids stay the same while a journey's first photo
 does.
+
+#### `places` — more place names for journeys
+
+| Command | Args | Returns |
+|---|---|---|
+| `places.ensure` | `{}` | `()` | starts downloading, one at a time in the background, the GeoNames file of each country the open library has at least 5 photos in that isn't installed yet; returns at once. Emits `places:installed` (no payload) as each arrives. Offline it stops and tries again on a later call; a failed country waits an hour |
+
+Each request is `download.geonames.org/export/dump/{CC}.zip`, naming only
+the country. Villages, passes, lakes, peaks, glaciers, temples and the like
+are kept in `places.db` in the asset folder's `data/`, beside the bundled
+`geonames.db`, which is never changed. Journey stops are named from it when
+it's there.
 
 `memories.surprise` selects at most 36 photos from up to 12 days, with
 older days favored and up to three distinct photos per day. An album ID

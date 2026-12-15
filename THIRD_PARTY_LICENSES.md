@@ -8,13 +8,21 @@ Smriti uses the following third-party assets and dependencies.
 Geographical data used for offline reverse geocoding.
 - License: [Creative Commons Attribution 4.0 (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 - Attribution: GeoNames, https://www.geonames.org/
-- Used in: location lookups, trip detection, map metadata
+- Used in: location lookups, trip detection, map metadata, and journey stop
+  names (per-country files downloaded from `download.geonames.org` for the
+  countries a library has photos in, kept in `places.db`)
 
 ### OpenStreetMap
 Map tiles used in the Map view.
 - License: [Open Database License (ODbL)](https://www.openstreetmap.org/copyright)
 - Attribution: OpenStreetMap contributors
 - The map view includes attribution text in-app.
+
+### OpenStreetMap routing (FOSSGIS OSRM)
+Road traces for journeys, only when the user turns on **Roads**.
+- Service: `routing.openstreetmap.de`, run by FOSSGIS e.V. with OSRM
+- Data: © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright)
+- Usage policy: https://routing.openstreetmap.de/about.html
 
 ### Esri World Imagery
 Satellite imagery and place-name overlays behind journeys.

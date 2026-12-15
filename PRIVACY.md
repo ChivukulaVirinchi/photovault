@@ -40,6 +40,27 @@ The **Map** button shows the journey on OpenStreetMap instead, and the
 **3D** button turns elevation off. Watching a long journey once fetches
 roughly 20–60 MB of imagery and elevation.
 
+**Journeys: place names per country.** To name a journey's stops after the
+village, pass, lake or temple they were at, Smriti downloads the full
+GeoNames place list of each country you have at least a few photos in, once,
+from `download.geonames.org` (for India,
+`https://download.geonames.org/export/dump/IN.zip`). The request names only
+the country, never a photo or a location; which countries is worked out on
+your computer from the bundled place names. A country is from under 1 MB to
+about 70 MB to download (India: 16 MB, about 55 MB once installed) and is kept
+in `places.db` beside the bundled GeoNames database in the asset folder. Offline, nothing is fetched and it tries again later.
+
+**Journeys: following the roads (off unless you turn it on).** Photos say
+where you were, not the way between, so by default a journey's line is
+drawn from the photos alone. The **Roads** button on a journey asks the
+OpenStreetMap route service run by FOSSGIS (`routing.openstreetmap.de`) for
+the road across each gap where two photos in a row are kilometres apart.
+What is sent is each gap's two ends, rounded to two decimal places (about
+a kilometre), never a photo, a time or a name, though a list of places in
+order does say roughly where you travelled. It is asked once per journey; the answer is
+kept with the library's caches, and flights are never sent. Turning
+**Roads** off again stops all such requests.
+
 ### 2. Optional asset pack (one-time, opt-in)
 
 ONNX face-recognition models, the ONNX Runtime library and the

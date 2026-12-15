@@ -25,6 +25,7 @@ pub mod memories;
 pub mod metadata_processor;
 pub mod path_util;
 pub mod photo_stacks;
+pub mod places;
 pub mod quality;
 #[cfg(feature = "raw")]
 pub mod raw_containers;

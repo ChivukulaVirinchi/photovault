@@ -70,11 +70,153 @@ impl GeocodingService {
         let deg = |km: f64| km / 111.0;
         self.search(lat, lon, deg(CITY_KM), 100_000, CITY_KM, true)
             .or_else(|| self.search(lat, lon, deg(max_km), 0, max_km, false))
-            .map(|(r, km)| NearPlace {
-                name: r.city,
-                country: r.country,
-                km,
+            .map(|f| NearPlace {
+                name: f.result.city,
+                country: f.result.country,
+                km: f.km,
             })
+    }
+
+    /// [`nearest_place`](Self::nearest_place), with the per-country places
+    /// (villages, passes, lakes, temples) when they're installed. A big
+    /// city close by still names the spot; else a sight very close, where
+    /// the photo was probably taken (a pass, a lake, a temple) unless a
+    /// town is as near or a sizeable town is right there; else the best
+    /// town of 1,000 or more within 10 km; else the best town or village of
+    /// any size, bigger ones ranking a little farther.
+    pub fn nearest_place_in(
+        &self,
+        places: Option<&crate::services::places::PlacesIndex>,
+        lat: f64,
+        lon: f64,
+        max_km: f64,
+    ) -> Option<NearPlace> {
+        let Some(places) = places else {
+            return self.nearest_place(lat, lon, max_km);
+        };
+        if !Self::is_valid_coordinate(lat, lon) {
+            return None;
+        }
+        const CITY_KM: f64 = 25.0;
+        /// A sight this close is where the photo was taken.
+        const SIGHT_KM: f64 = 3.0;
+        /// A town this big this close names a spot before a sight in it does.
+        const TOWN_KM: f64 = 5.0;
+        const TOWN_POPULATION: i64 = 10_000;
+        /// A town of 1,000 or more this close still names a spot ("near
+        /// Salur"), as it always has: people know it, and not the hamlet
+        /// nearer by. Villages name only the remote places beyond.
+        const KNOWN_TOWN_KM: f64 = 25.0;
+        let deg = |km: f64| km / 111.0;
+        if let Some(f) = self.search(lat, lon, deg(CITY_KM), 100_000, CITY_KM, true) {
+            return Some(NearPlace {
+                name: f.result.city,
+                country: f.result.country,
+                km: f.km,
+            });
+        }
+        // The bundled towns still count: across a border into a country
+        // whose places aren't installed.
+        let bundled = self.search(lat, lon, deg(max_km), 0, max_km, false);
+        let towns = places.towns_near(lat, lon, max_km);
+
+        let nearest_town = towns
+            .iter()
+            .map(|t| t.km)
+            .chain(bundled.as_ref().map(|f| f.km))
+            .fold(f64::INFINITY, f64::min);
+        let town_here = towns
+            .iter()
+            .map(|t| (t.km, t.population))
+            .chain(bundled.as_ref().map(|f| (f.km, f.population)))
+            .any(|(km, pop)| km <= TOWN_KM && pop >= TOWN_POPULATION);
+        let sight = places
+            .within(lat, lon, SIGHT_KM, true)
+            .into_iter()
+            .min_by(|a, b| a.km.total_cmp(&b.km));
+        if let Some(s) = sight.filter(|s| s.km < nearest_town && !town_here) {
+            return Some(NearPlace {
+                country: self.country_name(&s.country_code),
+                name: s.name,
+                km: s.km,
+            });
+        }
+
+        if let Some(b) = bundled.as_ref().filter(|b| b.km <= KNOWN_TOWN_KM) {
+            return Some(NearPlace {
+                name: b.result.city.clone(),
+                country: b.result.country.clone(),
+                km: b.km,
+            });
+        }
+        let best_town = towns
+            .into_iter()
+            .map(|t| (town_rank(t.km, t.population), t))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match (best_town, bundled) {
+            (Some((rank, t)), b) if b.as_ref().is_none_or(|b| rank <= b.rank) => Some(NearPlace {
+                country: self.country_name(&t.country_code),
+                name: t.name,
+                km: t.km,
+            }),
+            (_, Some(b)) => Some(NearPlace {
+                name: b.result.city,
+                country: b.result.country,
+                km: b.km,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The country (ISO code) a spot is in, by its nearest town of any
+    /// size within 150 km. Good enough to tell which countries a library's
+    /// photos were taken in; borders can blur by a few km.
+    pub fn country_code_at(&self, lat: f64, lon: f64) -> Option<String> {
+        if !Self::is_valid_coordinate(lat, lon) {
+            return None;
+        }
+        const MAX_KM: f64 = 150.0;
+        for radius_deg in [0.3, 1.4] {
+            let mut best: Option<(f64, String)> = None;
+            for (min_lon, max_lon) in longitude_ranges(lon, radius_deg) {
+                let Ok(mut stmt) = self.conn.prepare_cached(
+                    "SELECT latitude, longitude, country_code FROM cities
+                      WHERE latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4",
+                ) else {
+                    return None;
+                };
+                let rows = stmt.query_map(
+                    params![lat - radius_deg, lat + radius_deg, min_lon, max_lon],
+                    |r| {
+                        Ok((
+                            r.get::<_, f64>(0)?,
+                            r.get::<_, f64>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                );
+                let Ok(rows) = rows else { continue };
+                for (clat, clon, code) in rows.flatten() {
+                    let d = crate::services::album_suggestions::haversine_km(lat, lon, clat, clon);
+                    if d <= MAX_KM && best.as_ref().is_none_or(|(b, _)| d < *b) {
+                        best = Some((d, code));
+                    }
+                }
+            }
+            if let Some((_, code)) = best {
+                return Some(code);
+            }
+        }
+        None
+    }
+
+    /// A country's name from its code, or the code when it's unknown.
+    fn country_name(&self, code: &str) -> String {
+        self.conn
+            .query_row("SELECT name FROM countries WHERE code = ?1", [code], |r| {
+                r.get(0)
+            })
+            .unwrap_or_else(|_| code.to_string())
     }
 
     /// Priority bucket for a GeoNames `feature_code`. Lower number =
@@ -107,7 +249,7 @@ impl GeocodingService {
             Self::MAX_CITY_DISTANCE_KM,
             true,
         )
-        .map(|(r, _)| r)
+        .map(|f| f.result)
     }
 
     /// The best place in a box around (lat, lon) with at least
@@ -121,7 +263,7 @@ impl GeocodingService {
         min_population: i64,
         max_km: f64,
         by_kind: bool,
-    ) -> Option<(GeocodingResult, f64)> {
+    ) -> Option<Found> {
         let min_lat = (lat - radius_deg).max(-90.0);
         let max_lat = (lat + radius_deg).min(90.0);
         let lon_ranges = longitude_ranges(lon, radius_deg);
@@ -181,7 +323,7 @@ impl GeocodingService {
         // Walk every candidate and keep the best one according to
         // (feature_priority asc, distance asc). Anything farther than
         // MAX_CITY_DISTANCE_KM is filtered upfront so it can't win.
-        let mut best: Option<(GeocodingResult, u8, f64, f64)> = None;
+        let mut best: Option<(u8, Found)> = None;
 
         for (
             city_name,
@@ -208,22 +350,30 @@ impl GeocodingService {
             let rank = if by_kind {
                 distance
             } else {
-                distance / (1.0 + 0.25 * (population.max(1000) as f64 / 1000.0).log10())
-            };
-            let candidate = GeocodingResult {
-                city: city_name,
-                country: country_name,
+                town_rank(distance, population)
             };
             let take = match &best {
                 None => true,
-                Some((_, p, r, _)) => (priority, rank) < (*p, *r),
+                Some((p, f)) => (priority, rank) < (*p, f.rank),
             };
             if take {
-                best = Some((candidate, priority, rank, distance));
+                let result = GeocodingResult {
+                    city: city_name,
+                    country: country_name,
+                };
+                best = Some((
+                    priority,
+                    Found {
+                        result,
+                        km: distance,
+                        rank,
+                        population,
+                    },
+                ));
             }
         }
 
-        best.map(|(r, _, _, d)| (r, d))
+        best.map(|(_, f)| f)
     }
 
     fn haversine_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
@@ -248,7 +398,22 @@ impl GeocodingService {
     }
 }
 
-fn longitude_ranges(lon: f64, radius_deg: f64) -> Vec<(f64, f64)> {
+/// The best place [`GeocodingService::search`] found.
+struct Found {
+    result: GeocodingResult,
+    km: f64,
+    rank: f64,
+    population: i64,
+}
+
+/// Ranking towns of any size: distance, shortened for bigger towns.
+fn town_rank(km: f64, population: i64) -> f64 {
+    km / (1.0 + 0.25 * (population.max(1000) as f64 / 1000.0).log10())
+}
+
+/// The longitudes within `radius_deg` of `lon`, split in two where they
+/// cross the antimeridian.
+pub(crate) fn longitude_ranges(lon: f64, radius_deg: f64) -> Vec<(f64, f64)> {
     let min_lon = lon - radius_deg;
     let max_lon = lon + radius_deg;
     if min_lon < -180.0 {

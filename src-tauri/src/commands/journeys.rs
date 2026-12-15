@@ -1,7 +1,10 @@
 //! Journeys — trips found from where and when photos were taken, told as
 //! a route to relive (read-only).
 
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::Deserialize;
 use tauri::State;
 
 use smriti::services::journeys::{self, route};
@@ -9,13 +12,12 @@ use smriti::services::journeys::{self, route};
 use crate::state::AppState;
 use crate::{CommandError, CommandResult};
 
-use std::collections::HashSet;
-
 /// Runs on a connection of its own: finding journeys reads every photo's
-/// time and place, and shouldn't hold up the rest of the app.
+/// time and place, and shouldn't hold up the rest of the app. `work` gets
+/// the library's clutter and its folder too.
 async fn on_own_connection<T: Send + 'static>(
     state: &State<'_, AppState>,
-    work: impl FnOnce(&rusqlite::Connection, &HashSet<i64>) -> CommandResult<T> + Send + 'static,
+    work: impl FnOnce(&rusqlite::Connection, &HashSet<i64>, &Path) -> CommandResult<T> + Send + 'static,
 ) -> CommandResult<T> {
     let (drive_root, runner) = {
         let lib_guard = state.library.read().await;
@@ -27,7 +29,7 @@ async fn on_own_connection<T: Send + 'static>(
             .map_err(|e| CommandError::internal(format!("journeys: {e}")))?;
         // Screenshots and notes taken on a trip aren't moments of it.
         let clutter = crate::clutter::known(&drive_root, &runner, &conn).unwrap_or_default();
-        work(&conn, &clutter)
+        work(&conn, &clutter, &drive_root)
     })
     .await
     .map_err(|e| CommandError::internal(format!("journeys worker failed: {e}")))?
@@ -36,7 +38,7 @@ async fn on_own_connection<T: Send + 'static>(
 /// Every journey, newest first.
 #[tauri::command]
 pub async fn journeys_list(state: State<'_, AppState>) -> CommandResult<Vec<route::Summary>> {
-    on_own_connection(&state, |conn, clutter| {
+    on_own_connection(&state, |conn, clutter, _| {
         let all = journeys::all(conn);
         Ok(route::summaries(conn, &all, clutter))
     })
@@ -48,19 +50,18 @@ pub struct JourneysGetArgs {
     pub id: String,
 }
 
-/// A person in a journey.
-#[derive(Debug, Serialize)]
-pub struct JourneyPerson {
-    pub id: i64,
-    pub name: Option<String>,
-    pub photo_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub struct JourneyDto {
-    #[serde(flatten)]
-    pub route: route::Route,
-    pub people_named: Vec<JourneyPerson>,
+/// The route of the journey with this id.
+fn route_of(
+    conn: &rusqlite::Connection,
+    id: &str,
+    clutter: &HashSet<i64>,
+) -> CommandResult<route::Route> {
+    let all = journeys::all(conn);
+    let journey = all
+        .iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| CommandError::not_found("journey", id))?;
+    Ok(route::route(conn, journey, clutter))
 }
 
 /// One journey's whole route.
@@ -68,34 +69,9 @@ pub struct JourneyDto {
 pub async fn journeys_get(
     state: State<'_, AppState>,
     args: JourneysGetArgs,
-) -> CommandResult<JourneyDto> {
-    on_own_connection(&state, move |conn, clutter| {
-        let all = journeys::all(conn);
-        let journey = all
-            .iter()
-            .find(|j| j.id == args.id)
-            .ok_or_else(|| CommandError::not_found("journey", &args.id))?;
-        let route = route::route(conn, journey, clutter);
-        let people_named = route
-            .people
-            .iter()
-            .map(|&(id, photo_count)| JourneyPerson {
-                id,
-                name: conn
-                    .query_row(
-                        "SELECT NULLIF(TRIM(name), '') FROM face_clusters WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )
-                    .ok()
-                    .flatten(),
-                photo_count,
-            })
-            .collect();
-        Ok(JourneyDto {
-            route,
-            people_named,
-        })
+) -> CommandResult<route::Route> {
+    on_own_connection(&state, move |conn, clutter, _| {
+        route_of(conn, &args.id, clutter)
     })
     .await
 }
@@ -111,8 +87,43 @@ pub async fn journeys_for_photos(
     state: State<'_, AppState>,
     args: JourneysForPhotosArgs,
 ) -> CommandResult<Option<String>> {
-    on_own_connection(&state, move |conn, _| {
+    on_own_connection(&state, move |conn, _, _| {
         Ok(journeys::for_photos(conn, &args.photo_ids).map(|j| j.id))
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JourneysRoadArgs {
+    pub id: String,
+    /// Ask the route service when the roads aren't kept yet. The user
+    /// turns this on; otherwise only a kept trace is returned.
+    pub ask: bool,
+}
+
+/// The roads across a journey's gaps between photos far apart, or None
+/// when not traced (or the route service couldn't be reached).
+#[tauri::command]
+pub async fn journeys_road(
+    state: State<'_, AppState>,
+    args: JourneysRoadArgs,
+) -> CommandResult<Option<Vec<journeys::roads::Road>>> {
+    on_own_connection(&state, move |conn, clutter, drive_root| {
+        let route = route_of(conn, &args.id, clutter)?;
+        let dir = smriti::services::cache_location::journeys_dir(drive_root);
+        if let Some(roads) = journeys::roads::kept(&dir, &args.id, &route) {
+            return Ok(Some(roads));
+        }
+        if !args.ask {
+            return Ok(None);
+        }
+        match journeys::roads::trace(&dir, &args.id, &route) {
+            Ok(roads) => Ok(Some(roads)),
+            Err(e) => {
+                tracing::info!("journeys: roads not traced: {e}");
+                Ok(None)
+            }
+        }
     })
     .await
 }

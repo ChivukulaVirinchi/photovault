@@ -172,6 +172,8 @@ pub fn run() {
             commands::journeys::journeys_list,
             commands::journeys::journeys_get,
             commands::journeys::journeys_for_photos,
+            commands::journeys::journeys_road,
+            commands::places::places_ensure,
             commands::memories::memories_unhide,
             // duplicates
             commands::duplicates::duplicates_list,

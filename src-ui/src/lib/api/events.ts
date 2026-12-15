@@ -33,6 +33,9 @@ export const events = {
   /// Titles the background writer finished: shown on the next look.
   onTitlesWritten: (cb: () => void) =>
     listen("titles:written", () => cb()) as Promise<UnlistenFn>,
+  /// A country's place names arrived: journeys are named again.
+  onPlacesInstalled: (cb: () => void) =>
+    listen("places:installed", () => cb()) as Promise<UnlistenFn>,
   onScanReconciled: (cb: (p: ScanReconciled) => void) =>
     listen<ScanReconciled>("scan:reconciled", (e) => cb(e.payload)) as Promise<UnlistenFn>,
 };

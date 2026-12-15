@@ -21,6 +21,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   button, and a journey can be saved as an album. Imagery (Esri World
   Imagery) and elevation (public terrain tiles) are fetched once per area
   and kept in the map cache; offline it falls back to the plain map.
+- Journeys name their stops after the village, mountain pass, lake, peak,
+  glacier or temple they were at ("Khardung La" rather than "35 km from
+  Leh"). For each country you have photos in, Smriti downloads the GeoNames
+  place list once from `download.geonames.org`; the request names only the
+  country. Near a city or a town, the town's name is still used, and
+  titles keep the well-known town ("to Leh").
+- Journeys can follow the roads: the **Roads** button asks the OpenStreetMap
+  route service for the road across each gap between photos far apart
+  (ends rounded to about a kilometre), once per journey, and keeps it; where
+  photos are close together, they stay the way (trails stay trails). Off by
+  default.
+- Journeys know a flight: a hop too fast for the ground, a first photo far
+  from home with none on the way, photos taken from the plane's window, and
+  a connection through a place only passed through. Each flight is one
+  dashed line through the air, rising from where it took off and coming
+  down where it landed, over a faint straight line on the ground; photos
+  taken on it are shown under it in passing, and aren't stops or heights.
+  A day is named for where it went ("Visakhapatnam → Pune"): the first
+  sets out from home and the last comes back to it.
+- The line drawn from the photos no longer zigzags: wandering and wrong
+  positions (one photo or a few together) are taken out and corners
+  rounded. A height a phone recorded as zero counts as not known.
 - Smriti learns what you treasure, without asking: from the photos you
   favourite, share and come back to, and the ones you throw away. Memories
   then pick photos, covers and their order closer to your taste, and so do

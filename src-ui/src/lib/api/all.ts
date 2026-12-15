@@ -488,13 +488,15 @@ export interface JourneyStop {
   arrive: string | null;
   leave: string | null;
   photo_count: number;
-  first_photo: number | null;
-  highest_m: number | null;
 }
-export interface JourneySegment {
-  mode: "track" | "unknown" | "flight";
-  /** [lon, lat, alt] */
-  points: [number, number, number][];
+/** A flight, from one place on the ground to the next. */
+export interface JourneyFlight {
+  /** The photos it was between (indices into `photos`; null at home).
+   *  The photos between the two were taken on it. */
+  from: number | null;
+  to: number | null;
+  /** The line it is drawn as, [lon, lat]. */
+  way: [number, number][];
 }
 export interface JourneyPhoto {
   photo_id: number;
@@ -523,9 +525,15 @@ export interface JourneyStats {
   places: number;
   highest_m: number | null;
   highest_photo: number | null;
-  climb_m: number | null;
   flights: number;
 }
+/** The road across a gap between two places far apart, [lon, lat]. */
+export interface JourneyRoad {
+  from: [number, number];
+  to: [number, number];
+  way: [number, number][];
+}
+
 export interface Journey {
   id: string;
   kind: JourneyKind;
@@ -534,14 +542,15 @@ export interface Journey {
   start: string;
   end: string;
   stops: JourneyStop[];
-  segments: JourneySegment[];
+  flights: JourneyFlight[];
   photos: JourneyPhoto[];
   chapters: JourneyChapter[];
   /** Photos to stop at while reliving it (indices into `photos`). */
   moments: number[];
   stats: JourneyStats;
   bbox: [number, number, number, number];
-  people_named: { id: number; name: string | null; photo_count: number }[];
+  /** The people named in it. */
+  people: { id: number; name: string; photo_count: number }[];
 }
 export const journeys = {
   list: () => call<JourneySummary[]>("journeys_list"),
@@ -549,6 +558,21 @@ export const journeys = {
   /** The journey these photos are mostly from, if any. */
   forPhotos: (photoIds: number[]) =>
     call<string | null>("journeys_for_photos", { photo_ids: photoIds }),
+  /** The roads across a journey's gaps (photos far apart): from the
+   *  local copy, or (with `ask`) from the OpenStreetMap route service,
+   *  which is told only each gap's ends, rounded to about a kilometre.
+   *  Null when not known. */
+  road: (id: string, ask: boolean) =>
+    call<JourneyRoad[] | null>("journeys_road", { id, ask }),
+};
+
+// ---------- places (names for journeys) ----------
+export const places = {
+  /** Download, in the background and once, the GeoNames places (villages,
+   *  passes, lakes, temples) of each country the library has photos in.
+   *  Each request names only the country. Returns at once; see
+   *  `events.onPlacesInstalled`. */
+  ensure: () => call<void>("places_ensure"),
 };
 
 // ---------- duplicates ----------

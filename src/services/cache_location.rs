@@ -57,6 +57,11 @@ pub fn thumbnails_dir(root: &Path) -> PathBuf {
     cache_dir(root, "thumbnails")
 }
 
+/// Where traced journey roads are kept for this library.
+pub fn journeys_dir(root: &Path) -> PathBuf {
+    cache_dir(root, "journeys")
+}
+
 /// Where face crops are written for this library.
 pub fn faces_dir(root: &Path) -> PathBuf {
     cache_dir(root, "faces")

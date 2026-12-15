@@ -1,12 +1,13 @@
 <script lang="ts">
   /** Every journey found in the photos, newest first, by year. */
   import { commandErrorMessage } from "../lib/api";
-  import { journeys } from "../lib/api/all";
+  import { journeys, places } from "../lib/api/all";
+  import { events } from "../lib/api/events";
   import type { JourneySummary } from "../lib/api/all";
   import { libraryStore } from "../lib/stores/library.svelte";
   import { thumbUrl } from "../lib/thumbnail";
   import { thumbnailOnVisible } from "../lib/thumbnailRequest";
-  import { altitudeLabel, distanceLabel, journeyDates } from "../lib/journey";
+  import { distanceLabel, journeyDates, peakLabel } from "../lib/journey";
   import { countOf } from "../lib/format";
   import DetailHeader from "../lib/components/DetailHeader.svelte";
 
@@ -19,6 +20,18 @@
     journeys.list().then((l) => (list = l)).catch((e) => (error = commandErrorMessage(e)));
   });
 
+  $effect(() => {
+    // Finer place names (villages, passes, lakes) for the countries the
+    // photos are in: fetched once, in the background; the journeys are
+    // named again as each arrives.
+    void libraryStore.driveRoot;
+    places.ensure().catch(() => {});
+    const off = events.onPlacesInstalled(() => {
+      journeys.list().then((l) => (list = l)).catch(() => {});
+    });
+    return () => { void off.then((u) => u()); };
+  });
+
   const years = $derived.by(() => {
     const out: { year: string; items: JourneySummary[] }[] = [];
     for (const j of list ?? []) {
@@ -29,8 +42,8 @@
     return out;
   });
 
-  /// The route's shape, fitted into a small box.
-  function sketch(j: JourneySummary): string {
+  /// The route's shape, fitted into a small box, and where it starts.
+  function sketch(j: JourneySummary): { d: string; x: string; y: string } {
     const [w, s, e, n] = j.bbox;
     const lat = ((s + n) / 2) * (Math.PI / 180);
     const spanX = Math.max(1e-6, (e - w) * Math.cos(lat));
@@ -38,17 +51,9 @@
     const scale = 88 / Math.max(spanX, spanY);
     const ox = (100 - spanX * scale) / 2;
     const oy = (100 - spanY * scale) / 2;
-    return j.sketch
-      .map(([lon, la], k) => `${k ? "L" : "M"}${(ox + (lon - w) * Math.cos(lat) * scale).toFixed(1)},${(100 - oy - (la - s) * scale).toFixed(1)}`)
-      .join("");
+    const pts = j.sketch.map(([lon, la]) => [(ox + (lon - w) * Math.cos(lat) * scale).toFixed(1), (100 - oy - (la - s) * scale).toFixed(1)]);
+    return { d: pts.map(([x, y], k) => `${k ? "L" : "M"}${x},${y}`).join(""), x: pts[0][0], y: pts[0][1] };
   }
-
-  const kindLabel: Record<JourneySummary["kind"], string | null> = {
-    round_trip: null,
-    move: "Moved",
-    between_homes: null,
-    open: null,
-  };
 </script>
 
 <DetailHeader backHref="#/map" backLabel="Map">
@@ -88,18 +93,18 @@
               {/if}
               <div class="shade"></div>
               {#if j.sketch.length >= 2}
-                {@const d = sketch(j)}
+                {@const sk = sketch(j)}
                 <svg class="sketch" viewBox="0 0 100 100" aria-hidden="true">
-                  <path class="under" d={d} />
-                  <path d={d} />
-                  <circle cx={d.split("L")[0].slice(1).split(",")[0]} cy={d.split("L")[0].slice(1).split(",")[1]} r="5" />
+                  <path class="under" d={sk.d} />
+                  <path d={sk.d} />
+                  <circle cx={sk.x} cy={sk.y} r="5" />
                 </svg>
               {/if}
               <div class="text">
-                <p class="dates">{journeyDates(j.start, j.end)}{#if kindLabel[j.kind]} · {kindLabel[j.kind]}{/if}</p>
+                <p class="dates">{journeyDates(j.start, j.end)}{#if j.kind === "move"}{" "}· Moved{/if}</p>
                 <h3>{j.title}</h3>
                 <p class="facts">
-                  {countOf(j.days, "day")} · {distanceLabel(j.km)}{#if j.highest_m != null && j.highest_m >= 1000} · ▲ {Math.round(j.highest_m).toLocaleString()} m{/if}
+                  {countOf(j.days, "day")} · {distanceLabel(j.km)}{#if peakLabel(j.highest_m)}{" "}· ▲ {peakLabel(j.highest_m)}{/if}
                 </p>
               </div>
             </div>

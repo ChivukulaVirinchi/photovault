@@ -65,15 +65,42 @@ long stretches and comes down at the moments worth stopping for, about a
 few dozen of the best photos (favourites, sharp shots, the people you
 know; never screenshots or near-black frames), each shown where it was
 taken. The strip along the bottom is the journey in time, with the height
-of the land along it and each day marked; drag it to go anywhere, or use
+of the land along it and each day marked, named for where it went (the
+first day from home, the last back to it); drag it to go anywhere, or use
 ← and → to step between moments and Space to pause. Dragging the map pauses
 too, so you can look around. **Photos** lists every photo, day by day, and
 at the end you can save the journey as an album.
 
-Stretches with no photos between two places show dashed and straight,
-since the way taken isn't known. A spot far from any town in the place
-data is named after the last place the journey went through ("beyond
-Uttarkashi").
+The line is drawn from the photos: where they are close together they are
+the way you went (a trail walked, a town wandered), with a phone's wander
+and wrong leaps taken out. Between two photos far apart the way isn't
+known, so the line goes straight, dotted. **Roads** fills those gaps with the road
+between: Smriti asks the OpenStreetMap route service for each gap, its
+ends rounded to about a kilometre, once per journey, and keeps the answer.
+A road far longer than the gap (a trek with no road) isn't used. It's off
+until you turn it on (see [Privacy](../../PRIVACY.md)).
+
+A flight is one dashed line through the air: it rises from where it took
+off and comes down where it landed, over a faint straight line on the
+ground (how high it is drawn is for show, not the height flown).
+Smriti takes a stretch to be flown when it was too far, too fast for the
+ground; when photos were taken from the plane on the way; when a journey's
+first photo is far from home with none on the way; or when a long way with
+no photos leads to a place only passed through before another flight (a
+connection). Photos taken on a flight are shown under its line, in
+passing; they aren't places the journey stopped at and their heights don't
+count. Flights are never sent to the route service.
+
+**Place names.** The place names installed with Smriti cover towns of
+1,000 people or more. For a journey's stops, Smriti also downloads, once,
+the full GeoNames list for each country you have at least a few photos in
+(`download.geonames.org`; India is a 16 MB download and about 55 MB on disk;
+the request names only the country). With it, stops are named after the village, mountain pass,
+lake, peak, glacier, waterfall or temple they were at ("Khardung La",
+"Gangotri") rather than "55 km from" the nearest town. A journey's title
+still names the towns everyone knows ("to Leh"). Near a city, or
+within 10 km of a town, the town's name is still used. Countries are fetched in the background, one
+at a time; offline, it waits and tries again later.
 
 **Imagery and 3D.** Satellite imagery (Esri World Imagery) and elevation
 (public terrain tiles) are downloaded the first time an area is shown and

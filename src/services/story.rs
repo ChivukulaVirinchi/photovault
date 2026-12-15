@@ -108,7 +108,7 @@ impl Facts {
                 });
                 for (date, city, country, lat) in rows.into_iter().flatten().flatten() {
                     facts.photos += 1;
-                    let when = date.as_deref().and_then(parse_datetime);
+                    let when = date.as_deref().and_then(parse_time);
                     if let Some(when) = when {
                         facts.start = Some(facts.start.map_or(when, |s| s.min(when)));
                         facts.end = Some(facts.end.map_or(when, |e| e.max(when)));
@@ -221,14 +221,17 @@ impl Facts {
     }
 }
 
-fn parse_datetime(raw: &str) -> Option<NaiveDateTime> {
-    let raw = raw.get(..19).unwrap_or(raw).replace('T', " ");
-    NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S")
+/// A date as stored (`2024-07-13T10:00:00`, with a space, a zone or
+/// fractions, or only a date).
+pub(crate) fn parse_time(raw: &str) -> Option<NaiveDateTime> {
+    let raw = raw.trim();
+    let head: String = raw.chars().take(19).collect();
+    NaiveDateTime::parse_from_str(&head.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S")
         .ok()
         .or_else(|| {
             NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d")
-                .ok()
-                .and_then(|d| d.and_hms_opt(12, 0, 0))
+                .ok()?
+                .and_hms_opt(12, 0, 0)
         })
 }
 
@@ -368,7 +371,7 @@ fn since(conn: &Connection, city: &str, before: NaiveDateTime) -> String {
         )
         .ok()
         .flatten();
-    let Some(last) = last.as_deref().and_then(parse_datetime) else {
+    let Some(last) = last.as_deref().and_then(parse_time) else {
         return "a while".into();
     };
     let months = (before.year() - last.year()) * 12 + before.month() as i32 - last.month() as i32;
@@ -771,10 +774,10 @@ pub fn span_label(conn: &Connection, ids: &[i64]) -> Option<String> {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .ok()?;
-        if let Some(lo) = lo.as_deref().and_then(parse_datetime) {
+        if let Some(lo) = lo.as_deref().and_then(parse_time) {
             first = Some(first.map_or(lo, |f| f.min(lo)));
         }
-        if let Some(hi) = hi.as_deref().and_then(parse_datetime) {
+        if let Some(hi) = hi.as_deref().and_then(parse_time) {
             last = Some(last.map_or(hi, |l| l.max(hi)));
         }
     }

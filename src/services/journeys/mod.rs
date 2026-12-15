@@ -22,6 +22,7 @@
 //! (moves, living away, flights, days without GPS, day trips) rather than
 //! tuning to one.
 
+pub mod roads;
 pub mod route;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -32,6 +33,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::services::album_suggestions::haversine_km;
+use crate::services::story::parse_time;
 
 /// Photos this close together are one place when finding homes.
 const PLACE_KM: f64 = 25.0;
@@ -131,21 +133,6 @@ impl Shot {
 
 fn epoch() -> NaiveDate {
     NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default()
-}
-
-/// A date as stored (`2024-07-13T10:00:00`, with a space, a zone or
-/// fractions, or only a date).
-pub(crate) fn parse_time(raw: &str) -> Option<NaiveDateTime> {
-    let raw = raw.trim();
-    let head: String = raw.chars().take(19).collect();
-    let head = head.replace(' ', "T");
-    NaiveDateTime::parse_from_str(&head, "%Y-%m-%dT%H:%M:%S")
-        .ok()
-        .or_else(|| {
-            NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d")
-                .ok()?
-                .and_hms_opt(12, 0, 0)
-        })
 }
 
 fn valid(lat: f64, lon: f64) -> bool {
@@ -327,15 +314,16 @@ impl Homes {
                 .copied()
                 .collect()
         };
+        // Enough weeks, on separate visits or in one long stay.
+        let lived_in = |weeks: &[i64], min_weeks: usize| {
+            let (runs, longest) = visits(weeks);
+            weeks.len() >= min_weeks && (runs >= 2 || longest >= HOME_LONG_STAY_WEEKS)
+        };
         let mut homes: Vec<(f64, f64)> = self
             .candidates
             .iter()
             .copied()
-            .filter(|&p| {
-                let weeks = within(p, HOME_WINDOW_WEEKS);
-                let (runs, longest) = visits(&weeks);
-                weeks.len() >= HOME_MIN_WEEKS && (runs >= 2 || longest >= HOME_LONG_STAY_WEEKS)
-            })
+            .filter(|&p| lived_in(&within(p, HOME_WINDOW_WEEKS), HOME_MIN_WEEKS))
             .map(|p| self.places.centres[p])
             .collect();
         if homes.is_empty() {
@@ -346,11 +334,7 @@ impl Homes {
                     .iter()
                     .copied()
                     .map(|p| (p, within(p, HOME_SPARSE_WINDOW_WEEKS)))
-                    .filter(|(_, w)| {
-                        let (runs, longest) = visits(w);
-                        w.len() >= HOME_SPARSE_MIN_WEEKS
-                            && (runs >= 2 || longest >= HOME_LONG_STAY_WEEKS)
-                    })
+                    .filter(|(_, w)| lived_in(w, HOME_SPARSE_MIN_WEEKS))
                     .max_by_key(|(_, w)| w.len())
                     .map(|(p, _)| self.places.centres[p]),
             );
@@ -601,35 +585,64 @@ fn kind_of(
 }
 
 /// What journeys depend on, to know when to look again.
-fn signature(conn: &Connection, home: Option<(f64, f64)>) -> String {
-    let counts: (i64, i64, i64) = conn
+fn signature(conn: &Connection) -> String {
+    // Bumped by any change to a photo's date, place or trash, and to people.
+    let revision: i64 = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(gps_latitude IS NOT NULL), 0)
-               FROM photos WHERE is_trashed = FALSE",
+            "SELECT revision FROM memories_revision WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| r.get(0),
         )
         .unwrap_or_default();
-    format!("{}:{counts:?}:{home:?}", conn.path().unwrap_or_default())
+    format!("{}:{revision}", conn.path().unwrap_or_default())
 }
 
-type Found = (String, Arc<Vec<Journey>>);
+/// The library's photos and the journeys found in them with a home.
+#[derive(Clone)]
+struct Found {
+    signature: String,
+    home: Option<(f64, f64)>,
+    shots: Arc<Vec<Shot>>,
+    journeys: Arc<Vec<Journey>>,
+}
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+
+/// What was found last, if the library hasn't changed since.
+fn found(signature: &str) -> Option<Found> {
+    FOUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|f| f.signature == signature)
+}
 
 /// Every journey in the library, oldest first. Found once and kept until
 /// photos are added, removed or located, or home changes.
 pub fn all(conn: &Connection) -> Arc<Vec<Journey>> {
-    let home = crate::services::album_suggestions::home(conn).map(|h| (h.2, h.3));
-    let home = home.filter(|_| crate::services::album_suggestions::home_override().is_some());
-    let sig = signature(conn, home);
-    if let Some((s, found)) = FOUND.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if *s == sig {
-            return found.clone();
-        }
-    }
-    let found = Arc::new(find(&load_shots(conn), home));
-    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some((sig, found.clone()));
-    found
+    let home = crate::services::album_suggestions::home_override().and_then(|city| {
+        crate::services::album_suggestions::detect_home_city(conn, Some(&city)).map(|h| (h.2, h.3))
+    });
+    let signature = signature(conn);
+    let shots = match found(&signature) {
+        Some(f) if f.home == home => return f.journeys,
+        Some(f) => f.shots,
+        None => Arc::new(load_shots(conn)),
+    };
+    let journeys = Arc::new(find(&shots, home));
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(Found {
+        signature,
+        home,
+        shots,
+        journeys: journeys.clone(),
+    });
+    journeys
+}
+
+/// Every dated photo: those [`all`] read, while the library is unchanged.
+pub(crate) fn shots(conn: &Connection) -> Arc<Vec<Shot>> {
+    found(&signature(conn))
+        .map(|f| f.shots)
+        .unwrap_or_else(|| Arc::new(load_shots(conn)))
 }
 
 /// Journeys found with a given home (or none), for album suggestions.

@@ -19,6 +19,7 @@ pub mod map;
 pub mod memories;
 pub mod people;
 pub mod photos;
+pub mod places;
 pub mod search;
 pub mod semantic;
 pub mod settings;

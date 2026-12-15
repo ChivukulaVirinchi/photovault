@@ -55,22 +55,20 @@ fn journeys_as_found() {
             s.title
         );
     }
-    if let Ok(id) = std::env::var("SMRITI_JOURNEY") {
-        let j = found
-            .iter()
-            .find(|j| j.id == id || j.start.to_string().starts_with(&id))
-            .unwrap();
+    // SMRITI_JOURNEY=<id, or the start of its date, or "all">: its route.
+    let which = std::env::var("SMRITI_JOURNEY").unwrap_or_default();
+    let shown = |j: &&journeys::Journey| {
+        which == "all"
+            || (!which.is_empty() && (j.id == which || j.start.to_string().starts_with(&which)))
+    };
+    for j in found.iter().filter(shown) {
         let started = std::time::Instant::now();
         let r = journeys::route::route(&conn, j, &Default::default());
         println!("\n{} — route in {:?}", r.title, started.elapsed());
         for s in &r.stops {
             println!(
-                "  {:?} {:?} {} photos, top {:?}, {:?}",
-                s.role,
-                s.name,
-                s.photo_count,
-                s.highest_m.map(|h| h as i64),
-                s.arrive
+                "  {:?} {:?} {} photos, {:?}",
+                s.role, s.name, s.photo_count, s.arrive
             );
         }
         for c in &r.chapters {
@@ -85,10 +83,36 @@ fn journeys_as_found() {
             .map(|s| format!("{:?}:{}", s.mode, s.points.len()))
             .collect();
         println!("  segments {}", modes.join(" "));
+        for f in &r.flights {
+            let end = |i: Option<usize>| match i {
+                Some(i) => {
+                    let p = &r.photos[i];
+                    let stop = p.stop.and_then(|s| r.stops[s].name.as_deref());
+                    format!("{} {:.2},{:.2} {stop:?}", &p.taken[5..16], p.lat, p.lon)
+                }
+                None => "home".to_string(),
+            };
+            let on_it = f.to.unwrap_or(r.photos.len()) - f.from.map_or(0, |i| i + 1);
+            println!(
+                "  flight {} -> {} ({on_it} photos on it)",
+                end(f.from),
+                end(f.to)
+            );
+        }
         println!("  stats {:?}", r.stats);
         println!(
             "  approximate {}",
             r.photos.iter().filter(|p| p.approximate).count()
         );
+        // SMRITI_JOURNEY_DUMP=file.json (or a folder, for a file a
+        // journey): the route as JSON, to look at.
+        if let Ok(out) = std::env::var("SMRITI_JOURNEY_DUMP") {
+            let out = std::path::PathBuf::from(out);
+            let file = match out.is_dir() {
+                true => out.join(format!("{}.json", &r.start[..10])),
+                false => out,
+            };
+            std::fs::write(file, serde_json::to_string(&r).unwrap()).unwrap();
+        }
     }
 }

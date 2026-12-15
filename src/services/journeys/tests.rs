@@ -1,6 +1,6 @@
 //! Lives of many shapes, built day by day, and the journeys found in them.
 
-use super::route::{build_for_test, SegmentMode, StopRole};
+use super::route::{build_for_test, Segment, SegmentMode, StopRole};
 use super::*;
 use chrono::{Duration, NaiveDate};
 
@@ -240,6 +240,151 @@ fn a_hop_too_fast_for_the_road_is_a_flight() {
 }
 
 #[test]
+fn far_from_home_with_no_photos_on_the_way_was_flown_there_and_back() {
+    // No photo at home that day, so no time to judge speed by: a first
+    // photo 1,300 km away with nothing between was a flight, as was the
+    // way back.
+    let mut life = Life::new();
+    life.live(VIZAG, d(2023, 1, 1), d(2024, 4, 20), 2);
+    life.stay(DELHI, d(2024, 5, 1), 4, 6, None);
+    life.live(VIZAG, d(2024, 5, 12), d(2024, 12, 31), 2);
+    let found = life.found(None);
+    assert_eq!(found.len(), 1, "{}", brief(&found));
+    let (_, segments, stats) = build_for_test(&found[0], &life.shots);
+    assert_eq!(stats.flights, 2, "{segments:#?}");
+}
+
+#[test]
+fn a_phone_jumping_away_and_back_is_neither_a_flight_nor_a_place() {
+    let mut life = Life::new();
+    life.live(DEHRADUN, d(2023, 1, 1), d(2024, 12, 31), 2);
+    let day = d(2024, 5, 1);
+    life.stay(UTTARKASHI, day, 3, 6, None);
+    // A bad fix 9 km off, seconds after a photo, and back for the next.
+    let t = day.and_hms_opt(12, 0, 30).unwrap();
+    life.shot(t, Some((UTTARKASHI.0 + 0.08, UTTARKASHI.1)), None);
+    let found = life.found(None);
+    let (stops, segments, stats) = build_for_test(&found[0], &life.shots);
+    assert_eq!(stats.flights, 0, "{segments:#?}");
+    let far = |p: &[f64; 2]| p[1] > UTTARKASHI.0 + 0.05;
+    assert!(
+        !segments.iter().flat_map(|s| &s.points).any(far),
+        "{segments:#?}"
+    );
+    assert!(
+        stops.iter().all(|s| s.lat < UTTARKASHI.0 + 0.05),
+        "{stops:#?}"
+    );
+}
+
+#[test]
+fn a_few_bad_fixes_together_are_no_place_either() {
+    let mut life = Life::new();
+    life.live(DEHRADUN, d(2023, 1, 1), d(2024, 12, 31), 2);
+    let day = d(2024, 5, 1);
+    life.stay(UTTARKASHI, day, 3, 6, None);
+    for s in [20, 30, 40] {
+        let t = day.and_hms_opt(12, 0, s).unwrap();
+        life.shot(t, Some((UTTARKASHI.0 + 0.08, UTTARKASHI.1)), None);
+    }
+    let found = life.found(None);
+    let (stops, segments, stats) = build_for_test(&found[0], &life.shots);
+    assert_eq!(stats.flights, 0, "{segments:#?}");
+    assert!(
+        stops.iter().all(|s| s.lat < UTTARKASHI.0 + 0.05),
+        "{stops:#?}"
+    );
+}
+
+/// Where each flight is drawn from and to, as (lat, lon).
+fn flights(segments: &[Segment]) -> Vec<((f64, f64), (f64, f64))> {
+    let place = |p: &[f64; 2]| (p[1], p[0]);
+    segments
+        .iter()
+        .filter(|s| s.mode == SegmentMode::Flight)
+        .map(|s| (place(&s.points[0]), place(s.points.last().unwrap())))
+        .collect()
+}
+
+/// The part `f` of the straight way from `a` to `b`.
+fn on_the_way(a: (f64, f64), b: (f64, f64), f: f64) -> (f64, f64) {
+    (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+}
+
+#[test]
+fn photos_from_the_window_are_part_of_the_flight() {
+    let mut life = Life::new();
+    life.live(VIZAG, d(2023, 1, 1), d(2024, 12, 31), 2);
+    let day = d(2024, 5, 2);
+    let at = |h, m| day.and_hms_opt(h, m, 0).unwrap();
+    // Three out of the window on the way, then a few days in Delhi.
+    for (t, f) in [(at(9, 0), 0.5), (at(9, 1), 0.51), (at(9, 20), 0.7)] {
+        life.shot(t, Some(on_the_way(VIZAG, DELHI, f)), Some(10_400.0));
+    }
+    life.stay(DELHI, day + Duration::days(1), 4, 6, Some(220.0));
+    let found = life.found(None);
+    assert_eq!(found.len(), 1, "{}", brief(&found));
+    assert_eq!(found[0].start, at(9, 0));
+    let (stops, segments, stats) = build_for_test(&found[0], &life.shots);
+    // There and back: each one line, from where it left to where it landed.
+    let flown = flights(&segments);
+    assert_eq!(stats.flights, 2, "{segments:#?}");
+    assert!(near(flown[0].0, VIZAG) && near(flown[0].1, DELHI));
+    assert!(segments.iter().all(
+        |s| s.mode == SegmentMode::Flight || s.points.iter().all(|p| near((p[1], p[0]), DELHI))
+    ));
+    // Nowhere in the air is a place, nor the highest it went.
+    let on_the_ground =
+        |s: &route::Stop| near((s.lat, s.lon), VIZAG) || near((s.lat, s.lon), DELHI);
+    assert!(stops.iter().all(on_the_ground), "{stops:#?}");
+    assert!(stats.highest_m.unwrap() < 1_000.0);
+}
+
+#[test]
+fn a_flight_that_lands_on_the_way_is_two() {
+    let mut life = Life::new();
+    life.live(VIZAG, d(2023, 1, 1), d(2024, 12, 31), 2);
+    let day = d(2024, 5, 2);
+    let at = |h, m| day.and_hms_opt(h, m, 0).unwrap();
+    // From the window on the way to Bengaluru; then, hours later, as it
+    // takes off from there for Delhi.
+    life.shot(at(9, 0), Some(on_the_way(VIZAG, BENGALURU, 0.6)), None);
+    life.shot(at(9, 2), Some(on_the_way(VIZAG, BENGALURU, 0.63)), None);
+    life.shot(at(11, 30), Some(BENGALURU), None);
+    life.shot(at(11, 31), Some(on_the_way(BENGALURU, DELHI, 0.004)), None);
+    life.shot(at(11, 32), Some(on_the_way(BENGALURU, DELHI, 0.01)), None);
+    life.stay(DELHI, day + Duration::days(1), 4, 6, None);
+    let found = life.found(None);
+    assert_eq!(found.len(), 1, "{}", brief(&found));
+    assert_eq!(found[0].start, at(9, 0));
+    let (_, segments, stats) = build_for_test(&found[0], &life.shots);
+    let flown = flights(&segments);
+    assert_eq!(stats.flights, 3, "{segments:#?}");
+    assert!(near(flown[0].0, VIZAG) && near(flown[0].1, BENGALURU));
+    assert!(near(flown[1].0, BENGALURU) && near(flown[1].1, DELHI));
+    assert!(near(flown[2].0, DELHI) && near(flown[2].1, VIZAG));
+}
+
+#[test]
+fn a_long_way_to_where_a_flight_left_from_was_flown_too() {
+    // Days in Goa, one photo in Delhi the day after, then home, far off:
+    // nobody drives 1,500 km to an airport without a photo on the way.
+    let trip = |in_delhi: u32| {
+        let mut life = Life::new();
+        life.live(VIZAG, d(2023, 1, 1), d(2024, 4, 20), 2);
+        life.stay(GOA, d(2024, 5, 1), 4, 6, None);
+        life.stay(DELHI, d(2024, 5, 5), 1, in_delhi, None);
+        life.live(VIZAG, d(2024, 5, 12), d(2024, 12, 31), 2);
+        let found = life.found(None);
+        assert_eq!(found.len(), 1, "{}", brief(&found));
+        build_for_test(&found[0], &life.shots).2.flights
+    };
+    assert_eq!(trip(1), 3);
+    // Having stayed in Delhi, how it got there from Goa isn't known.
+    assert_eq!(trip(6), 2);
+}
+
+#[test]
 fn a_long_holiday_is_not_mistaken_for_home() {
     let mut life = Life::new();
     life.live(VIZAG, d(2023, 1, 1), d(2024, 12, 31), 3);
@@ -339,16 +484,6 @@ fn heights_from_a_plane_window_are_not_the_highest_point() {
 }
 
 #[test]
-fn a_phones_wandering_altitude_is_not_a_climb() {
-    let wobble: Vec<f64> = (0..200)
-        .map(|k| 500.0 + if k % 2 == 0 { 12.0 } else { -12.0 })
-        .collect();
-    assert_eq!(route::climb_of(&wobble), 0.0);
-    let ascent: Vec<f64> = (0..=30).map(|k| 1_000.0 + 100.0 * k as f64).collect();
-    assert!((route::climb_of(&ascent) - 3_000.0).abs() < 1.0);
-}
-
-#[test]
 fn altitudes_lose_impossible_values_and_spikes() {
     let raw = [
         Some(3_400.0),
@@ -358,11 +493,14 @@ fn altitudes_lose_impossible_values_and_spikes() {
         Some(120.0),
         Some(3_470.0),
         None,
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
     ];
     let clean = route::clean_altitudes(&raw);
     assert_eq!(clean[2], None);
     assert!((clean[4].unwrap() - 3_450.0).abs() < 50.0, "{clean:?}");
-    assert_eq!(clean[6], None);
+    assert_eq!(clean[6..], [None; 4], "a bare zero is no height");
 }
 
 #[test]

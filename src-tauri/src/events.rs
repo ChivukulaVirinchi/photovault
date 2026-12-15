@@ -29,6 +29,8 @@ pub const EV_THUMBNAILS_PROGRESS: &str = "thumbnails:progress";
 pub const EV_THUMBNAILS_COMPLETE: &str = "thumbnails:complete";
 pub const EV_GEOCODING_PROGRESS: &str = "geocoding:progress";
 pub const EV_GEOCODING_COMPLETE: &str = "geocoding:complete";
+/// A country's places were downloaded: journeys there can name more stops.
+pub const EV_PLACES_INSTALLED: &str = "places:installed";
 pub const EV_ALBUM_SUGGESTIONS_PROGRESS: &str = "album_suggestions:progress";
 pub const EV_ALBUM_SUGGESTIONS_COMPLETE: &str = "album_suggestions:complete";
 pub const EV_ALBUM_EXPORT_PROGRESS: &str = "album_export:progress";
