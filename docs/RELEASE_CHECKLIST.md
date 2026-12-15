@@ -190,6 +190,9 @@ While the workflow runs (~15–30 minutes):
 - [ ] Verify installer/update failure paths and trusted signing.
       Signing keys/certificates require maintainer setup; unsigned
       checksums alone do not establish authenticity.
+- [ ] Run the CI workflow by hand on `master` (Actions > CI > Run workflow)
+      and wait for it to pass. Pushes check only Linux and Windows; this run
+      adds macOS, the oldest supported Rust and the Nix build.
 - [ ] Confirm hosted dependency-audit jobs pass. The local CI script
       does not run Rust advisory/license audits.
 

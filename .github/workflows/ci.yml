@@ -1,5 +1,9 @@
 name: CI
 
+# A push runs the checks most likely to find something: Linux and Windows,
+# and the dependency audit. Pull requests, a weekly run and a run by hand
+# (do one before tagging a release) add macOS, the oldest supported Rust
+# and the Nix build.
 on:
   pull_request:
   push:
@@ -9,33 +13,37 @@ on:
       - 'docs/**'
       - 'LICENSE'
       - 'THIRD_PARTY_LICENSES.md'
+      - 'website/**'
       - '.github/workflows/docs.yml'
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+
+# A newer push replaces a run still going for an older one.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
-
   quality:
     name: Quality ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+      # The same on every system, as are the frontend checks below: once is enough.
+      - name: Format
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
 
       # Tauri 2 system deps. Linux needs WebKit + GTK + libsoup; macOS
@@ -67,8 +75,10 @@ jobs:
       - name: Install frontend deps
         run: npm ci --prefix src-ui
       - name: Frontend type check
+        if: matrix.os == 'ubuntu-latest'
         run: npm run check --prefix src-ui
       - name: Frontend unit tests (Vitest)
+        if: matrix.os == 'ubuntu-latest'
         run: npm run test --prefix src-ui
       - name: Build frontend
         run: npm run build --prefix src-ui
@@ -80,6 +90,7 @@ jobs:
 
   msrv:
     name: MSRV (1.89)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -108,6 +119,7 @@ jobs:
 
   nix:
     name: Nix build
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
